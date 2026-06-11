@@ -1,0 +1,63 @@
+---
+# =============================================================================
+# Conexão ao ESXi (via API)
+# =============================================================================
+esxi_vm_dns_esxi_host: ""
+esxi_vm_dns_esxi_user: "root"
+esxi_vm_dns_esxi_password: ""
+
+# =============================================================================
+# ISO RHEL 9
+# =============================================================================
+# Caminho local da ISO RHEL 9 no control node
+esxi_vm_dns_iso_src: ""
+
+# =============================================================================
+# VM
+# =============================================================================
+esxi_vm_dns_vm_name: "dns-server"
+esxi_vm_dns_vm_cpu: 2
+esxi_vm_dns_vm_ram_mb: 4096
+esxi_vm_dns_vm_disk_gb: 40
+esxi_vm_dns_vm_datastore: "local"
+esxi_vm_dns_vm_portgroup: "portGroupDados"
+esxi_vm_dns_vm_guest_os: "rhel9_64Guest"
+
+# =============================================================================
+# Rede da VM (IP estático)
+# =============================================================================
+esxi_vm_dns_vm_ip: ""
+esxi_vm_dns_vm_netmask: "255.255.255.0"
+esxi_vm_dns_vm_gateway: ""
+esxi_vm_dns_vm_dns: "127.0.0.1"
+esxi_vm_dns_vm_hostname: "dns-server"
+
+# =============================================================================
+# Credenciais do RHEL 9
+# =============================================================================
+esxi_vm_dns_root_password: ""
+
+# =============================================================================
+# DNS - Bind (named)
+# =============================================================================
+# Domínio da zona forward
+esxi_vm_dns_domain: "lab.local"
+
+# Rede para zona reversa (ex: "10.233.14" gera zona 14.233.10.in-addr.arpa)
+esxi_vm_dns_reverse_network: ""
+
+# Lista de registros DNS (A + PTR)
+# Ex:
+#   - name: "vcenter"
+#     ip: "10.233.14.100"
+#   - name: "esxi01"
+#     ip: "10.233.14.232"
+esxi_vm_dns_records: []
+
+# Permitir queries de qualquer IP (ou restringir a uma rede)
+esxi_vm_dns_allow_query: "any"
+
+# Forwarders (DNS upstream)
+esxi_vm_dns_forwarders:
+  - "8.8.8.8"
+  - "8.8.4.4"

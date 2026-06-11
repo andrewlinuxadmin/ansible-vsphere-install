@@ -1,0 +1,17 @@
+---
+# =============================================================================
+# Conexão ao ESXi (via API)
+# =============================================================================
+esxi_datastore_host: ""
+esxi_datastore_user: "root"
+esxi_datastore_password: ""
+
+# =============================================================================
+# Datastore
+# =============================================================================
+# Nome do datastore a criar
+esxi_datastore_name: "local"
+
+# Device do disco local para o datastore
+# Se vazio, auto-detecta o maior disco local disponível
+esxi_datastore_disk: ""

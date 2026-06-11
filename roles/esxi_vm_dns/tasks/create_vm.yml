@@ -1,0 +1,90 @@
+---
+- name: "VM - Criar diretório temporário para ISO do kickstart"
+  ansible.builtin.file:
+    path: "/tmp/ks_{{ esxi_vm_dns_vm_name }}"
+    state: directory
+    mode: "0755"
+  delegate_to: localhost
+
+- name: "VM - Gerar kickstart"
+  ansible.builtin.template:
+    src: ks_rhel9.cfg.j2
+    dest: "/tmp/ks_{{ esxi_vm_dns_vm_name }}/ks.cfg"
+    mode: "0644"
+  delegate_to: localhost
+
+- name: "VM - Gerar ISO com kickstart (xorriso)"
+  ansible.builtin.command:
+    cmd: "xorriso -as mkisofs -V OEMDRV -R -J -o /tmp/{{ esxi_vm_dns_vm_name }}-ks.iso /tmp/ks_{{ esxi_vm_dns_vm_name }}/"
+  delegate_to: localhost
+  become: true
+
+- name: "VM - Upload ISO do kickstart para datastore (API)"
+  community.vmware.vsphere_copy:
+    hostname: "{{ esxi_vm_dns_esxi_host }}"
+    username: "{{ esxi_vm_dns_esxi_user }}"
+    password: "{{ esxi_vm_dns_esxi_password }}"
+    validate_certs: false
+    src: "/tmp/{{ esxi_vm_dns_vm_name }}-ks.iso"
+    datacenter: ha-datacenter
+    datastore: "{{ esxi_vm_dns_vm_datastore }}"
+    path: "{{ esxi_vm_dns_vm_name }}-ks.iso"
+    timeout: 120
+  delegate_to: localhost
+
+- name: "VM - Limpar temporários do kickstart"
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  delegate_to: localhost
+  loop:
+    - "/tmp/ks_{{ esxi_vm_dns_vm_name }}"
+    - "/tmp/{{ esxi_vm_dns_vm_name }}-ks.iso"
+
+- name: "VM - Criar via API"
+  community.vmware.vmware_guest:
+    hostname: "{{ esxi_vm_dns_esxi_host }}"
+    username: "{{ esxi_vm_dns_esxi_user }}"
+    password: "{{ esxi_vm_dns_esxi_password }}"
+    validate_certs: false
+    datacenter: ha-datacenter
+    folder: /
+    name: "{{ esxi_vm_dns_vm_name }}"
+    guest_id: "{{ esxi_vm_dns_vm_guest_os }}"
+    state: poweredon
+    hardware:
+      num_cpus: "{{ esxi_vm_dns_vm_cpu }}"
+      memory_mb: "{{ esxi_vm_dns_vm_ram_mb }}"
+      scsi: lsilogic
+    disk:
+      - size_gb: "{{ esxi_vm_dns_vm_disk_gb }}"
+        type: thin
+        datastore: "{{ esxi_vm_dns_vm_datastore }}"
+    networks:
+      - name: "{{ esxi_vm_dns_vm_portgroup }}"
+        device_type: vmxnet3
+        start_connected: true
+    cdrom:
+      - controller_type: sata
+        controller_number: 0
+        unit_number: 0
+        type: iso
+        iso_path: "[{{ esxi_vm_dns_vm_datastore }}] {{ esxi_vm_dns_iso_src | basename }}"
+        state: present
+      - controller_type: sata
+        controller_number: 0
+        unit_number: 1
+        type: iso
+        iso_path: "[{{ esxi_vm_dns_vm_datastore }}] {{ esxi_vm_dns_vm_name }}-ks.iso"
+        state: present
+  delegate_to: localhost
+  register: _vm_result
+
+- name: "VM - Aguardar SSH ficar acessível ({{ esxi_vm_dns_vm_ip }})"
+  ansible.builtin.wait_for:
+    host: "{{ esxi_vm_dns_vm_ip }}"
+    port: 22
+    delay: 60
+    timeout: 1800
+    state: started
+  delegate_to: localhost

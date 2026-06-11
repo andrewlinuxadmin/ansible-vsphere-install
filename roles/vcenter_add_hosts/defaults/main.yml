@@ -1,0 +1,32 @@
+---
+# =============================================================================
+# Conexão ao vCenter
+# =============================================================================
+vcenter_add_hosts_vcenter: ""
+vcenter_add_hosts_vcenter_user: "administrator@vsphere.local"
+vcenter_add_hosts_vcenter_password: ""
+
+# =============================================================================
+# Datacenter e Cluster
+# =============================================================================
+vcenter_add_hosts_datacenter: "Datacenter"
+vcenter_add_hosts_cluster: "Cluster"
+
+# =============================================================================
+# Credenciais dos ESXi
+# =============================================================================
+vcenter_add_hosts_esxi_user: "root"
+vcenter_add_hosts_esxi_password: ""
+
+# =============================================================================
+# Lista de hosts ESXi a adicionar
+# Ex:
+#   - name: "esxi01.lab.local"
+#     ip: "192.168.1.51"
+#   - name: "esxi02.lab.local"
+#     ip: "192.168.1.52"
+# =============================================================================
+# Registrar hosts pelo IP (true) ou hostname (false)
+vcenter_add_hosts_use_ip: true
+
+vcenter_add_hosts_list: []

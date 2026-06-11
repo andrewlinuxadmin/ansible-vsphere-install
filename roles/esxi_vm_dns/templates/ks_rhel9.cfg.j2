@@ -1,0 +1,31 @@
+#version=RHEL9
+text
+lang en_US.UTF-8
+keyboard us
+timezone America/Sao_Paulo --utc
+
+rootpw --plaintext {{ esxi_vm_dns_root_password }}
+
+network --bootproto=static --device=ens160 --ip={{ esxi_vm_dns_vm_ip }} --netmask={{ esxi_vm_dns_vm_netmask }} --gateway={{ esxi_vm_dns_vm_gateway }} --nameserver={{ esxi_vm_dns_vm_dns }} --hostname={{ esxi_vm_dns_vm_hostname }}.{{ esxi_vm_dns_domain }} --activate --onboot=yes
+
+clearpart --all --initlabel
+autopart --type=lvm
+
+bootloader --append="crashkernel=auto"
+
+selinux --enforcing
+firewall --enabled --service=ssh --service=dns
+
+%post --log=/root/ks-post.log
+sed -i 's/^#\?PermitRootLogin.*/PermitRootLogin yes/' /etc/ssh/sshd_config
+%end
+
+%packages
+@^server-product-environment
+bind
+bind-utils
+net-tools
+vim-enhanced
+%end
+
+reboot

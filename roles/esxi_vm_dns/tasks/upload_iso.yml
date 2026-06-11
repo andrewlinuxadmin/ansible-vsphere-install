@@ -1,0 +1,17 @@
+---
+- name: "ISO - Upload para o datastore (API)"
+  community.vmware.vsphere_copy:
+    hostname: "{{ esxi_vm_dns_esxi_host }}"
+    username: "{{ esxi_vm_dns_esxi_user }}"
+    password: "{{ esxi_vm_dns_esxi_password }}"
+    validate_certs: false
+    src: "{{ esxi_vm_dns_iso_src }}"
+    datacenter: ha-datacenter
+    datastore: "{{ esxi_vm_dns_vm_datastore }}"
+    path: "{{ esxi_vm_dns_iso_src | basename }}"
+    timeout: 1800
+  delegate_to: localhost
+  register: _iso_upload
+  failed_when:
+    - _iso_upload is failed
+    - "'already exists' not in (_iso_upload.msg | default(''))"

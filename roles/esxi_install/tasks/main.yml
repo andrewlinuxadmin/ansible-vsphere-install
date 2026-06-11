@@ -1,0 +1,31 @@
+---
+- name: Validar variáveis obrigatórias
+  ansible.builtin.assert:
+    that:
+      - esxi_bmc_host | length > 0
+      - esxi_bmc_password | length > 0
+      - esxi_iso_src | length > 0
+      - esxi_nfs_server_ip | length > 0
+      - esxi_root_password | length > 0
+      - esxi_network_type in ['dhcp', 'static']
+    fail_msg: >
+      Variáveis obrigatórias não definidas. Verifique:
+      esxi_bmc_host, esxi_bmc_password, esxi_iso_src,
+      esxi_nfs_server_ip, esxi_root_password
+
+- name: Validar variáveis de rede estática
+  ansible.builtin.assert:
+    that:
+      - esxi_network_ip | length > 0
+      - esxi_network_gateway | length > 0
+    fail_msg: "Para rede estática, defina esxi_network_ip e esxi_network_gateway"
+  when: esxi_network_type == "static"
+
+- name: Preparar ISO customizada com kickstart
+  ansible.builtin.include_tasks: build_iso.yml
+
+- name: Instalar ESXi via Redfish BMC
+  ansible.builtin.include_tasks: redfish_install.yml
+
+- name: Aguardar instalação e verificar ESXi
+  ansible.builtin.include_tasks: wait_and_verify.yml

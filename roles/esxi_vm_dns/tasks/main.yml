@@ -1,0 +1,87 @@
+---
+# =============================================================================
+# Validação
+# =============================================================================
+- name: Validar variáveis obrigatórias
+  ansible.builtin.assert:
+    that:
+      - esxi_vm_dns_esxi_host | length > 0
+      - esxi_vm_dns_esxi_password | length > 0
+      - esxi_vm_dns_iso_src | length > 0
+      - esxi_vm_dns_vm_ip | length > 0
+      - esxi_vm_dns_vm_gateway | length > 0
+      - esxi_vm_dns_root_password | length > 0
+      - esxi_vm_dns_domain | length > 0
+      - esxi_vm_dns_reverse_network | length > 0
+      - esxi_vm_dns_records | length > 0
+    fail_msg: >
+      Variáveis obrigatórias não definidas. Verifique:
+      esxi_vm_dns_esxi_host, esxi_vm_dns_esxi_password, esxi_vm_dns_iso_src,
+      esxi_vm_dns_vm_ip, esxi_vm_dns_vm_gateway, esxi_vm_dns_root_password,
+      esxi_vm_dns_domain, esxi_vm_dns_reverse_network, esxi_vm_dns_records
+
+- name: Verificar se xorriso está disponível
+  ansible.builtin.command:
+    cmd: which xorriso
+  delegate_to: localhost
+  changed_when: false
+  failed_when: false
+  register: _xorriso_check
+
+- name: Falhar se xorriso não estiver instalado
+  ansible.builtin.fail:
+    msg: "xorriso é necessário. Instale com: dnf install -y xorriso"
+  when: _xorriso_check.rc != 0
+
+# =============================================================================
+# Verificar se a VM já existe via API
+# =============================================================================
+- name: Verificar se a VM já existe no ESXi (API)
+  community.vmware.vmware_guest_info:
+    hostname: "{{ esxi_vm_dns_esxi_host }}"
+    username: "{{ esxi_vm_dns_esxi_user }}"
+    password: "{{ esxi_vm_dns_esxi_password }}"
+    validate_certs: false
+    datacenter: ha-datacenter
+    name: "{{ esxi_vm_dns_vm_name }}"
+  delegate_to: localhost
+  register: _vm_exists_check
+  failed_when: false
+
+- name: Registrar se a VM já existe
+  ansible.builtin.set_fact:
+    _vm_exists: "{{ _vm_exists_check.instance is defined and _vm_exists_check.instance.hw_name is defined }}"
+
+- name: VM já existe - pulando criação
+  ansible.builtin.debug:
+    msg: "VM '{{ esxi_vm_dns_vm_name }}' já existe. Apenas reconfigurando o DNS."
+  when: _vm_exists | bool
+
+# =============================================================================
+# Upload ISO, Criar VM (apenas se a VM não existir)
+# =============================================================================
+- name: Upload da ISO RHEL 9 para o datastore
+  ansible.builtin.include_tasks: upload_iso.yml
+  when: not (_vm_exists | bool)
+
+- name: Criar VM no ESXi
+  ansible.builtin.include_tasks: create_vm.yml
+  when: not (_vm_exists | bool)
+
+# =============================================================================
+# Configurar DNS (sempre executa)
+# =============================================================================
+- name: Configurar DNS (bind/named)
+  ansible.builtin.include_tasks: configure_dns.yml
+
+# =============================================================================
+# Resumo
+# =============================================================================
+- name: VM DNS configurada
+  ansible.builtin.debug:
+    msg: >
+      VM '{{ esxi_vm_dns_vm_name }}' criada no ESXi {{ esxi_vm_dns_esxi_host }}:
+      IP: {{ esxi_vm_dns_vm_ip }}
+      Domínio: {{ esxi_vm_dns_domain }}
+      Registros: {{ esxi_vm_dns_records | map(attribute='name') | join(', ') }}
+      DNS server: {{ esxi_vm_dns_vm_ip }}

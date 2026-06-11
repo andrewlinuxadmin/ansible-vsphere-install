@@ -1,0 +1,227 @@
+---
+# =========================================================================
+# Playbook unificado: Instalação e configuração de múltiplos ESXi
+#
+# Etapas (por host):
+#   1. Instalar ESXi via Redfish iDRAC
+#   2. Aplicar licença
+#   3. Criar datastore
+#   4. Configurar rede (vSwitches + PortGroups)
+#
+# Etapas (uma vez, no primeiro host):
+#   5. Criar VM DNS com RHEL 9 e bind
+#   6. Deploy vCenter Server
+#
+# Pré-requisitos:
+#   - ISO ESXi no servidor NFS
+#   - ISO RHEL 9 e VCSA no control node
+#   - xorriso, sshpass, pyvmomi instalados
+#   - Collections: community.general, community.vmware
+#
+# Uso:
+#   ansible-playbook esxi_full_example.yml
+#   ansible-playbook esxi_full_example.yml --tags install
+#   ansible-playbook esxi_full_example.yml --tags config
+#   ansible-playbook esxi_full_example.yml --tags dns
+#   ansible-playbook esxi_full_example.yml --tags vcenter
+# =========================================================================
+
+- name: Instalação e configuração completa de múltiplos ESXi
+  hosts: localhost
+  gather_facts: false
+  connection: local
+
+  vars:
+    # --- Credenciais comuns ---
+    _bmc_user: "root"
+    _bmc_password: "CHANGEME_BMC"
+    _esxi_user: "root"
+    _esxi_password: "CHANGEME_ESXI"
+    _esxi_license_key: "XXXXX-XXXXX-XXXXX-XXXXX-XXXXX"
+
+    # --- ISO ---
+    _iso_dir: "/mnt/isos"
+    _esxi_iso_src: "{{ _iso_dir }}/VMware-VMvisor-Installer-8.0U3e-24677879.x86_64.iso"
+    _rhel_iso_src: "{{ _iso_dir }}/rhel-9.8-x86_64-dvd.iso"
+    _vcsa_iso_src: "{{ _iso_dir }}/VMware-VCSA-all-8.0.2-22617221.iso"
+    _nfs_server_ip: "172.16.0.10"
+    _nfs_export_path: "{{ _iso_dir }}"
+
+    # --- Rede ---
+    _netmask: "255.255.255.0"
+    _gateway: "192.168.1.1"
+    _domain: "lab.local"
+    _datastore: "local"
+    _portgroup: "portGroupDados"
+
+    # --- Lista de servidores ESXi ---
+    # Campos: name (hostname), ip (ESXi), bmc_host (iDRAC)
+    # Usada por: esxi_install, esxi_license, esxi_datastore, esxi_network,
+    #            esxi_vm_dns (registros DNS), vcenter_add_hosts
+    _esxi_servers:
+      - name: "esxi01"
+        ip: "192.168.1.51"
+        bmc_host: "172.16.0.101"
+      - name: "esxi02"
+        ip: "192.168.1.52"
+        bmc_host: "172.16.0.102"
+      - name: "esxi03"
+        ip: "192.168.1.53"
+        bmc_host: "172.16.0.103"
+
+    # --- DNS VM (no primeiro ESXi) ---
+    _dns_ip: "192.168.1.10"
+    _dns_vm_name: "dns-server"
+
+    # --- vCenter (no primeiro ESXi) ---
+    _vcenter_ip: "192.168.1.100"
+    _vcenter_hostname: "vcenter.{{ _domain }}"
+    _vcenter_license_key: "XXXXX-XXXXX-XXXXX-XXXXX-XXXXX"
+
+  tasks:
+    # =====================================================================
+    # 1. Instalar ESXi em todos os servidores
+    # =====================================================================
+    - name: "Instalar ESXi - {{ item.name }}"
+      ansible.builtin.include_role:
+        name: esxi_install
+      vars:
+        esxi_bmc_host: "{{ item.bmc_host }}"
+        esxi_bmc_user: "{{ _bmc_user }}"
+        esxi_bmc_password: "{{ _bmc_password }}"
+        esxi_iso_src: "{{ _esxi_iso_src }}"
+        esxi_iso_custom_dir: "{{ _iso_dir }}"
+        esxi_nfs_server_ip: "{{ _nfs_server_ip }}"
+        esxi_nfs_export_path: "{{ _nfs_export_path }}"
+        esxi_root_password: "{{ _esxi_password }}"
+        esxi_network_type: "static"
+        esxi_network_ip: "{{ item.ip }}"
+        esxi_network_netmask: "{{ _netmask }}"
+        esxi_network_gateway: "{{ _gateway }}"
+        esxi_network_hostname: "{{ item.name }}"
+      loop: "{{ _esxi_servers }}"
+      loop_control:
+        label: "{{ item.name }} (BMC: {{ item.bmc_host }})"
+      tags: install
+
+    # =====================================================================
+    # 2. Aplicar licença + Datastore + Rede em todos os servidores
+    # =====================================================================
+    - name: "Configurar ESXi - {{ item.name }}: licença"
+      ansible.builtin.include_role:
+        name: esxi_license
+      vars:
+        esxi_license_host: "{{ item.ip }}"
+        esxi_license_user: "{{ _esxi_user }}"
+        esxi_license_password: "{{ _esxi_password }}"
+        esxi_license_key: "{{ _esxi_license_key }}"
+      loop: "{{ _esxi_servers }}"
+      loop_control:
+        label: "{{ item.name }}"
+      tags: config
+
+    - name: "Configurar ESXi - {{ item.name }}: datastore"
+      ansible.builtin.include_role:
+        name: esxi_datastore
+      vars:
+        esxi_datastore_host: "{{ item.ip }}"
+        esxi_datastore_user: "{{ _esxi_user }}"
+        esxi_datastore_password: "{{ _esxi_password }}"
+        esxi_datastore_name: "{{ _datastore }}"
+      loop: "{{ _esxi_servers }}"
+      loop_control:
+        label: "{{ item.name }}"
+      tags: config
+
+    - name: "Configurar ESXi - {{ item.name }}: rede"
+      ansible.builtin.include_role:
+        name: esxi_network
+      vars:
+        esxi_network_host: "{{ item.ip }}"
+        esxi_network_user: "{{ _esxi_user }}"
+        esxi_network_password: "{{ _esxi_password }}"
+        esxi_network_vswitches:
+          - name: "vSwitchDados"
+            uplinks: ["vmnic5", "vmnic11"]
+          - name: "vSwitchStorage"
+            uplinks: ["vmnic4", "vmnic10"]
+        esxi_network_portgroups:
+          - name: "{{ _portgroup }}"
+            vswitch: "vSwitchDados"
+            vlan_id: 370
+          - name: "portGroupStorage"
+            vswitch: "vSwitchStorage"
+            vlan_id: 0
+      loop: "{{ _esxi_servers }}"
+      loop_control:
+        label: "{{ item.name }}"
+      tags: config
+
+    # =====================================================================
+    # 3. Criar VM DNS (no primeiro ESXi)
+    # =====================================================================
+    - name: Criar VM DNS
+      ansible.builtin.include_role:
+        name: esxi_vm_dns
+      vars:
+        esxi_vm_dns_esxi_host: "{{ _esxi_servers[0].ip }}"
+        esxi_vm_dns_esxi_user: "{{ _esxi_user }}"
+        esxi_vm_dns_esxi_password: "{{ _esxi_password }}"
+        esxi_vm_dns_iso_src: "{{ _rhel_iso_src }}"
+        esxi_vm_dns_vm_name: "{{ _dns_vm_name }}"
+        esxi_vm_dns_vm_cpu: 2
+        esxi_vm_dns_vm_ram_mb: 4096
+        esxi_vm_dns_vm_disk_gb: 40
+        esxi_vm_dns_vm_datastore: "{{ _datastore }}"
+        esxi_vm_dns_vm_portgroup: "{{ _portgroup }}"
+        esxi_vm_dns_vm_ip: "{{ _dns_ip }}"
+        esxi_vm_dns_vm_netmask: "{{ _netmask }}"
+        esxi_vm_dns_vm_gateway: "{{ _gateway }}"
+        esxi_vm_dns_vm_hostname: "{{ _dns_vm_name }}"
+        esxi_vm_dns_root_password: "{{ _esxi_password }}"
+        esxi_vm_dns_domain: "{{ _domain }}"
+        esxi_vm_dns_reverse_network: "192.168.1"
+        esxi_vm_dns_records: "{{ [{'name': 'vcenter', 'ip': _vcenter_ip}] + _esxi_servers }}"
+      tags: dns
+
+    # =====================================================================
+    # 4. Deploy vCenter (no primeiro ESXi)
+    # =====================================================================
+    - name: Deploy vCenter
+      ansible.builtin.import_role:
+        name: vcenter_deploy
+      vars:
+        vcenter_deploy_iso: "{{ _vcsa_iso_src }}"
+        vcenter_deploy_esxi_host: "{{ _esxi_servers[0].ip }}"
+        vcenter_deploy_esxi_user: "{{ _esxi_user }}"
+        vcenter_deploy_esxi_password: "{{ _esxi_password }}"
+        vcenter_deploy_esxi_datastore: "{{ _datastore }}"
+        vcenter_deploy_esxi_network: "{{ _portgroup }}"
+        vcenter_deploy_vm_name: "vcenter"
+        vcenter_deploy_size: "small"
+        vcenter_deploy_ip: "{{ _vcenter_ip }}"
+        vcenter_deploy_prefix: "24"
+        vcenter_deploy_gateway: "{{ _gateway }}"
+        vcenter_deploy_dns: "{{ _dns_ip }}"
+        vcenter_deploy_hostname: "{{ _vcenter_hostname }}"
+        vcenter_deploy_root_password: "{{ _esxi_password }}"
+        vcenter_deploy_sso_password: "{{ _esxi_password }}"
+        vcenter_deploy_license_key: "{{ _vcenter_license_key }}"
+      tags: vcenter
+
+    # =====================================================================
+    # 5. Adicionar hosts ESXi ao vCenter
+    # =====================================================================
+    - name: Adicionar hosts ao vCenter
+      ansible.builtin.import_role:
+        name: vcenter_add_hosts
+      vars:
+        vcenter_add_hosts_vcenter: "{{ _vcenter_hostname }}"
+        vcenter_add_hosts_vcenter_user: "administrator@vsphere.local"
+        vcenter_add_hosts_vcenter_password: "{{ _esxi_password }}"
+        vcenter_add_hosts_esxi_user: "{{ _esxi_user }}"
+        vcenter_add_hosts_esxi_password: "{{ _esxi_password }}"
+        vcenter_add_hosts_datacenter: "Datacenter"
+        vcenter_add_hosts_cluster: "Cluster"
+        vcenter_add_hosts_list: "{{ _esxi_servers }}"
+      tags: add_hosts

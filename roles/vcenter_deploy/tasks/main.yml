@@ -1,0 +1,198 @@
+---
+# =============================================================================
+# Validação
+# =============================================================================
+- name: Validar variáveis obrigatórias
+  ansible.builtin.assert:
+    that:
+      - vcenter_deploy_iso | length > 0
+      - vcenter_deploy_esxi_host | length > 0
+      - vcenter_deploy_esxi_password | length > 0
+      - vcenter_deploy_ip | length > 0
+      - vcenter_deploy_gateway | length > 0
+      - vcenter_deploy_dns | length > 0
+      - vcenter_deploy_hostname | length > 0
+      - vcenter_deploy_root_password | length > 0
+      - vcenter_deploy_sso_password | length > 0
+    fail_msg: >
+      Variáveis obrigatórias não definidas. Verifique:
+      vcenter_deploy_iso, vcenter_deploy_esxi_host, vcenter_deploy_esxi_password,
+      vcenter_deploy_ip, vcenter_deploy_gateway, vcenter_deploy_dns,
+      vcenter_deploy_hostname, vcenter_deploy_root_password, vcenter_deploy_sso_password
+
+# =============================================================================
+# Adicionar entrada no /etc/hosts do control node (antes de qualquer acesso)
+# =============================================================================
+- name: Adicionar vCenter no /etc/hosts
+  ansible.builtin.lineinfile:
+    path: /etc/hosts
+    regexp: ".*{{ vcenter_deploy_hostname }}$"
+    line: "{{ vcenter_deploy_ip }}  {{ vcenter_deploy_hostname }}"
+    state: present
+  become: true
+
+# =============================================================================
+# Verificar se o vCenter já está acessível
+# =============================================================================
+- name: Verificar se o vCenter já está acessível
+  ansible.builtin.wait_for:
+    host: "{{ vcenter_deploy_hostname }}"
+    port: 443
+    timeout: 10
+    state: started
+  delegate_to: localhost
+  register: _vcenter_check
+  ignore_errors: true
+
+- name: Registrar se vCenter já existe
+  ansible.builtin.set_fact:
+    _vcenter_exists: "{{ _vcenter_check is not failed }}"
+
+- name: vCenter já está rodando - pulando instalação
+  ansible.builtin.debug:
+    msg: "vCenter já acessível em {{ vcenter_deploy_ip }}. Pulando instalação, executando apenas configuração."
+  when: _vcenter_exists | bool
+
+# =============================================================================
+# Montar ISO do VCSA (apenas se não existir)
+# =============================================================================
+- name: Verificar se ISO já está montada
+  ansible.builtin.command:
+    cmd: "mountpoint -q {{ vcenter_deploy_mount_point }}"
+  register: _mount_check
+  changed_when: false
+  failed_when: false
+  become: true
+  when: not (_vcenter_exists | bool)
+
+- name: Criar ponto de montagem
+  ansible.builtin.file:
+    path: "{{ vcenter_deploy_mount_point }}"
+    state: directory
+    mode: "0755"
+  become: true
+  when: not (_vcenter_exists | bool) and (_mount_check.rc | default(1)) != 0
+
+- name: Montar ISO do VCSA
+  ansible.builtin.command:
+    cmd: "mount -o loop {{ vcenter_deploy_iso }} {{ vcenter_deploy_mount_point }}"
+  become: true
+  when: not (_vcenter_exists | bool) and (_mount_check.rc | default(1)) != 0
+
+# =============================================================================
+# Gerar JSON de configuração (apenas se não existir)
+# =============================================================================
+- name: Gerar JSON de deploy
+  ansible.builtin.template:
+    src: vcsa_deploy.json.j2
+    dest: "/tmp/vcsa_deploy.json"
+    mode: "0600"
+  no_log: true
+  when: not (_vcenter_exists | bool)
+
+# =============================================================================
+# Deploy do VCSA (apenas se não existir)
+# =============================================================================
+- name: Listar diretórios de instalações anteriores do VCSA
+  ansible.builtin.find:
+    paths: /tmp
+    patterns: "vcsaCliInstaller-*"
+    file_type: directory
+  register: _old_vcsa_dirs
+  when: not (_vcenter_exists | bool)
+
+- name: Remover logs de instalações anteriores do VCSA
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: absent
+  loop: "{{ _old_vcsa_dirs.files | default([]) }}"
+  loop_control:
+    label: "{{ item.path }}"
+  become: true
+  when: not (_vcenter_exists | bool)
+
+- name: "Deploy - Logs disponíveis em: tail -f /tmp/vcsaCliInstaller-*/workflow_*/vcsa-cli-installer.log"
+  ansible.builtin.debug:
+    msg: "Acompanhe o deploy com: tail -f /tmp/vcsaCliInstaller-*/workflow_*/vcsa-cli-installer.log"
+  when: not (_vcenter_exists | bool)
+
+- name: Executar vcsa-deploy install
+  ansible.builtin.command:
+    cmd: >
+      {{ vcenter_deploy_mount_point }}/vcsa-cli-installer/lin64/vcsa-deploy install
+      --accept-eula
+      --acknowledge-ceip
+      --no-ssl-certificate-verification
+      /tmp/vcsa_deploy.json
+  become: true
+  register: _deploy_result
+  timeout: 3600
+  when: not (_vcenter_exists | bool)
+
+- name: Resultado do deploy
+  ansible.builtin.debug:
+    msg: "{{ _deploy_result.stdout_lines[-5:] }}"
+  when: not (_vcenter_exists | bool)
+
+# =============================================================================
+# Limpar (apenas se instalou)
+# =============================================================================
+- name: Remover JSON de configuração
+  ansible.builtin.file:
+    path: "/tmp/vcsa_deploy.json"
+    state: absent
+  when: not (_vcenter_exists | bool)
+
+- name: Desmontar ISO do VCSA
+  ansible.builtin.command:
+    cmd: "umount {{ vcenter_deploy_mount_point }}"
+  become: true
+  failed_when: false
+  when: not (_vcenter_exists | bool)
+
+# =============================================================================
+# Aguardar vCenter (apenas se instalou agora)
+# =============================================================================
+- name: Aguardar vCenter ficar acessível (porta 443)
+  ansible.builtin.wait_for:
+    host: "{{ vcenter_deploy_hostname }}"
+    port: 443
+    delay: 30
+    timeout: 600
+    state: started
+  delegate_to: localhost
+  when: not (_vcenter_exists | bool)
+
+# =============================================================================
+# Aplicar licença (sempre, se fornecida)
+# =============================================================================
+- name: Aguardar serviços do vCenter estabilizarem
+  ansible.builtin.pause:
+    seconds: 60
+  when: not (_vcenter_exists | bool)
+
+- name: Aplicar licença do vCenter
+  community.vmware.vcenter_license:
+    hostname: "{{ vcenter_deploy_hostname }}"
+    username: "administrator@{{ vcenter_deploy_sso_domain }}"
+    password: "{{ vcenter_deploy_sso_password }}"
+    validate_certs: false
+    license: "{{ vcenter_deploy_license_key }}"
+    state: present
+  delegate_to: localhost
+  when: vcenter_deploy_license_key | length > 0
+  retries: 5
+  delay: 60
+  register: _license_result
+  until: _license_result is not failed
+
+# =============================================================================
+# Resumo
+# =============================================================================
+- name: vCenter deploy concluído
+  ansible.builtin.debug:
+    msg: >
+      vCenter Server instalado com sucesso:
+      URL: https://{{ vcenter_deploy_hostname }}/ui/
+      SSO: administrator@{{ vcenter_deploy_sso_domain }}
+      VAMI: https://{{ vcenter_deploy_hostname }}:5480/

@@ -1,0 +1,139 @@
+---
+# =========================================================================
+# Pre-flight BMC: verificar jobs pendentes (Dell) e Virtual Media
+#
+# Seção de jobs: exclusiva Dell (usa uri pois não há módulo Redfish)
+# Seção de Virtual Media: Redfish padrão (todos os vendors)
+# =========================================================================
+
+# --- Jobs Dell: listar e bloquear se houver pendentes ---
+
+- name: "Preflight Dell - Listar jobs no iDRAC"
+  ansible.builtin.uri:
+    url: "{{ esxi_bmc_protocol }}://{{ _redfish_baseuri }}/redfish/v1/Managers/{{ _manager_id }}/Jobs"
+    method: GET
+    user: "{{ esxi_bmc_user }}"
+    password: "{{ esxi_bmc_password }}"
+    validate_certs: "{{ esxi_bmc_validate_certs }}"
+    force_basic_auth: true
+    timeout: "{{ esxi_redfish_timeout }}"
+  register: _idrac_jobs
+  delegate_to: localhost
+  when: _bmc_is_dell | bool
+
+- name: "Preflight Dell - Obter detalhes de cada job"
+  ansible.builtin.uri:
+    url: "{{ esxi_bmc_protocol }}://{{ _redfish_baseuri }}{{ item['@odata.id'] }}"
+    method: GET
+    user: "{{ esxi_bmc_user }}"
+    password: "{{ esxi_bmc_password }}"
+    validate_certs: "{{ esxi_bmc_validate_certs }}"
+    force_basic_auth: true
+    timeout: "{{ esxi_redfish_timeout }}"
+  register: _idrac_job_details
+  delegate_to: localhost
+  loop: "{{ _idrac_jobs.json.Members | default([]) }}"
+  loop_control:
+    label: "{{ item['@odata.id'] | basename }}"
+  when: _bmc_is_dell | bool
+
+- name: "Preflight Dell - Identificar jobs pendentes (Scheduled/New/Running)"
+  ansible.builtin.set_fact:
+    _stuck_jobs: >-
+      {{ _idrac_job_details.results
+         | map(attribute='json')
+         | selectattr('JobState', 'in', ['Running', 'Scheduled', 'New'])
+         | list }}
+  when: _bmc_is_dell | bool
+
+- name: "Preflight Dell - FALHA: há jobs pendentes no iDRAC"
+  ansible.builtin.fail:
+    msg: |
+      Existem {{ _stuck_jobs | length }} job(s) pendente(s) no iDRAC que podem causar reboots
+      inesperados e impedir a instalação do ESXi.
+
+      Cancele ou aguarde a conclusão desses jobs antes de iniciar a instalação.
+
+      Jobs pendentes:
+      {% for job in _stuck_jobs %}
+        - {{ job.Id }}: {{ job.JobType | default('N/A') }} ({{ job.JobState }}) - {{ job.Message | default('') }}
+      {% endfor %}
+
+      Para cancelar todos os jobs via racadm:
+        ssh root@{{ esxi_bmc_host }} "racadm jobqueue delete --all"
+
+      Para cancelar pela interface web do iDRAC:
+        Configuration > Job Queue > Delete All
+
+      Para aguardar a conclusão, reinicie o servidor e aguarde os jobs finalizarem:
+        ssh root@{{ esxi_bmc_host }} "racadm serveraction powercycle"
+  when: _bmc_is_dell | bool and (_stuck_jobs | default([]) | length > 0)
+
+- name: "Preflight Dell - Sem jobs pendentes"
+  ansible.builtin.debug:
+    msg: "iDRAC: nenhum job pendente (Scheduled/New/Running). OK."
+  when: _bmc_is_dell | bool and (_stuck_jobs | default([]) | length == 0)
+
+- name: "Preflight - Vendor não-Dell, verificação de jobs ignorada"
+  ansible.builtin.debug:
+    msg: "Vendor não é Dell ({{ _system_entry.Manufacturer | default('N/A') }}). Verificação de job queue ignorada."
+  when: not (_bmc_is_dell | bool)
+
+# --- Virtual Media: Redfish padrão (todos os vendors) ---
+
+- name: "Preflight - Inventário Virtual Media (Manager)"
+  community.general.redfish_info:
+    category: Manager
+    command: GetVirtualMedia
+    baseuri: "{{ _redfish_baseuri }}"
+    username: "{{ esxi_bmc_user }}"
+    password: "{{ esxi_bmc_password }}"
+    validate_certs: "{{ esxi_bmc_validate_certs }}"
+    timeout: "{{ esxi_redfish_timeout }}"
+  register: _vm_info
+  delegate_to: localhost
+
+- name: "Preflight - Selecionar slots do manager alvo"
+  ansible.builtin.set_fact:
+    _vm_slots: "{{ item[1] }}"
+  loop: "{{ _vm_info.redfish_facts.virtual_media.entries | default([]) }}"
+  when: _manager_id in (item[0].resource_uri | default(''))
+  loop_control:
+    label: "{{ item[0].resource_uri | default('') }}"
+
+- name: "Preflight - Fallback primeiro manager (slots Virtual Media)"
+  ansible.builtin.set_fact:
+    _vm_slots: "{{ (_vm_info.redfish_facts.virtual_media.entries | first)[1] | default([]) }}"
+  when: _vm_slots is not defined
+
+- name: "Preflight - Localizar slot {{ esxi_vmedia_slot_id }}"
+  ansible.builtin.set_fact:
+    _cd_slot: "{{ _vm_slots | selectattr('Id', 'equalto', esxi_vmedia_slot_id) | first | default({}) }}"
+
+- name: "Preflight - Ejetar Virtual Media {{ esxi_vmedia_slot_id }} se houver imagem montada"
+  community.general.redfish_command:
+    category: Manager
+    command: VirtualMediaEject
+    baseuri: "{{ _redfish_baseuri }}"
+    username: "{{ esxi_bmc_user }}"
+    password: "{{ esxi_bmc_password }}"
+    validate_certs: "{{ esxi_bmc_validate_certs }}"
+    timeout: "{{ esxi_redfish_timeout }}"
+    resource_id: "{{ _manager_id }}"
+    virtual_media:
+      image_url: "{{ _cd_slot.Image | default(_cd_slot.ImageName | default('')) }}"
+  delegate_to: localhost
+  when:
+    - (_cd_slot.Image | default('') | length > 0) or (_cd_slot.ImageName | default('') | length > 0)
+  ignore_errors: true
+
+- name: "Preflight - Estado do Virtual Media {{ esxi_vmedia_slot_id }}"
+  ansible.builtin.debug:
+    msg: >-
+      Slot={{ _cd_slot.Id | default('N/A') }},
+      Image={{ _cd_slot.Image | default('nenhuma') }},
+      ConnectedVia={{ _cd_slot.ConnectedVia | default('N/A') }}
+
+- name: "Preflight - Concluído"
+  ansible.builtin.debug:
+    msg: "Pre-flight BMC concluído."

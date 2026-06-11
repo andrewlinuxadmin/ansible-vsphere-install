@@ -1,0 +1,38 @@
+---
+- name: Validar variáveis obrigatórias
+  ansible.builtin.assert:
+    that:
+      - esxi_license_host | length > 0
+      - esxi_license_password | length > 0
+      - esxi_license_key | length > 0
+    fail_msg: "Defina esxi_license_host, esxi_license_password e esxi_license_key"
+
+- name: "Licença - Verificar licença atual"
+  ansible.builtin.raw: "vim-cmd vimsvc/license --show"
+  delegate_to: "{{ esxi_license_host }}"
+  vars:
+    ansible_user: "{{ esxi_license_user }}"
+    ansible_password: "{{ esxi_license_password }}"
+    ansible_host_key_checking: false
+    ansible_connection: ssh
+    ansible_ssh_common_args: "-o UserKnownHostsFile=/dev/null"
+  register: _license_current
+  changed_when: false
+  no_log: "{{ esxi_license_no_log }}"
+
+- name: "Licença - Aplicar"
+  ansible.builtin.raw: "vim-cmd vimsvc/license --set {{ esxi_license_key }}"
+  delegate_to: "{{ esxi_license_host }}"
+  vars:
+    ansible_user: "{{ esxi_license_user }}"
+    ansible_password: "{{ esxi_license_password }}"
+    ansible_host_key_checking: false
+    ansible_connection: ssh
+    ansible_ssh_common_args: "-o UserKnownHostsFile=/dev/null"
+  when: esxi_license_key not in (_license_current.stdout | default(''))
+  no_log: "{{ esxi_license_no_log }}"
+
+- name: "Licença - Já aplicada"
+  ansible.builtin.debug:
+    msg: "Licença já está aplicada no ESXi {{ esxi_license_host }}"
+  when: esxi_license_key in (_license_current.stdout | default(''))

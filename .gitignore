@@ -1,0 +1,6 @@
+esxi_install_idrac.yml
+esxi_config_setic.yml
+esxi_vm_dns.yml
+esxi_vm_remove.yml
+esxi_full_setic.yml
+vcenter_deploy_setic.yml

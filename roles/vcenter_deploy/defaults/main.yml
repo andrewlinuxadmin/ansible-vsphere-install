@@ -1,0 +1,57 @@
+---
+# =============================================================================
+# ISO do VCSA
+# =============================================================================
+vcenter_deploy_iso: ""
+vcenter_deploy_mount_point: "/mnt/vcsa"
+
+# =============================================================================
+# ESXi de destino
+# =============================================================================
+vcenter_deploy_esxi_host: ""
+vcenter_deploy_esxi_user: "root"
+vcenter_deploy_esxi_password: ""
+vcenter_deploy_esxi_datastore: "local"
+vcenter_deploy_esxi_network: "VM Network"
+
+# =============================================================================
+# Appliance
+# =============================================================================
+vcenter_deploy_vm_name: "vcenter"
+# tiny, small, medium, large, xlarge
+vcenter_deploy_size: "small"
+vcenter_deploy_thin_disk: true
+vcenter_deploy_ssh_enabled: true
+
+# =============================================================================
+# Rede do vCenter
+# =============================================================================
+vcenter_deploy_ip: ""
+vcenter_deploy_prefix: "24"
+vcenter_deploy_gateway: ""
+vcenter_deploy_dns: ""
+vcenter_deploy_hostname: ""
+
+# =============================================================================
+# Credenciais
+# =============================================================================
+vcenter_deploy_root_password: ""
+vcenter_deploy_sso_password: ""
+vcenter_deploy_sso_domain: "vsphere.local"
+
+# =============================================================================
+# Licença (opcional)
+# =============================================================================
+vcenter_deploy_license_key: ""
+
+# =============================================================================
+# NTP
+# =============================================================================
+vcenter_deploy_ntp_servers:
+  - "a.ntp.br"
+  - "b.ntp.br"
+
+# =============================================================================
+# CEIP
+# =============================================================================
+vcenter_deploy_ceip_enabled: false

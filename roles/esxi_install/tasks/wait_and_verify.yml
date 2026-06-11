@@ -1,0 +1,94 @@
+---
+# =========================================================================
+# Aguardar ESXi ficar acessível após instalação + firstboot
+# =========================================================================
+- name: "Aguardar ESXi responder na porta 443 ({{ esxi_network_ip }})"
+  ansible.builtin.wait_for:
+    host: "{{ esxi_network_ip }}"
+    port: 443
+    delay: 60
+    timeout: "{{ esxi_install_timeout }}"
+    state: started
+  delegate_to: localhost
+  when: esxi_network_type == "static"
+
+- name: "Aguardar tempo estimado de instalação (rede DHCP)"
+  ansible.builtin.pause:
+    seconds: "{{ esxi_post_install_delay }}"
+  when: esxi_network_type == "dhcp"
+
+# =========================================================================
+# Ejetar Virtual Media (servidor já está rodando)
+# =========================================================================
+- name: Ejetar Virtual Media
+  community.general.redfish_command:
+    category: Manager
+    command: VirtualMediaEject
+    baseuri: "{{ _redfish_baseuri }}"
+    username: "{{ esxi_bmc_user }}"
+    password: "{{ esxi_bmc_password }}"
+    validate_certs: "{{ esxi_bmc_validate_certs }}"
+    timeout: "{{ esxi_redfish_timeout }}"
+    resource_id: "{{ _manager_id }}"
+    virtual_media:
+      image_url: "{{ _esxi_iso_nfs_url }}"
+  delegate_to: localhost
+  ignore_errors: true
+  retries: "{{ esxi_redfish_retry_count }}"
+  delay: "{{ esxi_redfish_retry_delay }}"
+  register: _eject_result
+  until: _eject_result is succeeded or 'No VirtualMedia' in (_eject_result.msg | default(''))
+
+# =========================================================================
+# Restaurar boot pelo disco (para futuros reboots)
+# =========================================================================
+- name: "Boot - Restaurar boot pelo disco"
+  block:
+    - name: Restaurar boot pelo disco (DisableBootOverride)
+      community.general.redfish_command:
+        category: Systems
+        command: DisableBootOverride
+        baseuri: "{{ _redfish_baseuri }}"
+        username: "{{ esxi_bmc_user }}"
+        password: "{{ esxi_bmc_password }}"
+        validate_certs: "{{ esxi_bmc_validate_certs }}"
+        timeout: "{{ esxi_redfish_timeout }}"
+        resource_id: "{{ _resource_id }}"
+      delegate_to: localhost
+      register: _disable_boot
+
+  rescue:
+    - name: "Boot RESCUE - DisableBootOverride falhou, executando preflight (Dell)"
+      ansible.builtin.include_tasks: preflight_bmc.yml
+      when: _bmc_is_dell | bool
+
+    - name: "Boot RESCUE - Retry DisableBootOverride"
+      community.general.redfish_command:
+        category: Systems
+        command: DisableBootOverride
+        baseuri: "{{ _redfish_baseuri }}"
+        username: "{{ esxi_bmc_user }}"
+        password: "{{ esxi_bmc_password }}"
+        validate_certs: "{{ esxi_bmc_validate_certs }}"
+        timeout: "{{ esxi_redfish_timeout }}"
+        resource_id: "{{ _resource_id }}"
+      delegate_to: localhost
+      ignore_errors: true
+      register: _disable_boot
+
+# =========================================================================
+# Instalação concluída
+# =========================================================================
+- name: Instalação concluída
+  ansible.builtin.debug:
+    msg: >
+      ESXi instalado com sucesso no servidor {{ inventory_hostname }}.
+      BMC: {{ esxi_bmc_host }}:{{ esxi_bmc_port }}
+      {% if esxi_network_type == 'static' %}
+      IP de gerenciamento: {{ esxi_network_ip }}
+      Acesse: https://{{ esxi_network_ip }}/ui/
+      {% else %}
+      IP de gerenciamento: DHCP (verifique no console BMC)
+      {% endif %}
+      SSH: {{ 'Habilitado' if esxi_ssh_enabled else 'Desabilitado' }}
+      NTP: {{ esxi_ntp_servers | join(', ') if esxi_ntp_enabled else 'Desabilitado' }}

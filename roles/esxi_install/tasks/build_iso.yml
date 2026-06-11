@@ -1,0 +1,107 @@
+---
+- name: Verificar se xorriso está disponível
+  ansible.builtin.command:
+    cmd: which xorriso
+  register: _xorriso_check
+  changed_when: false
+  failed_when: false
+  become: true
+
+- name: Instalar dependências para manipulação de ISO
+  ansible.builtin.yum:
+    name: xorriso
+    state: present
+  become: true
+  when: _xorriso_check.rc != 0
+
+- name: Criar diretório de trabalho
+  ansible.builtin.file:
+    path: "{{ esxi_ks_work_dir }}"
+    state: directory
+    mode: "0755"
+  become: true
+
+- name: Garantir que o diretório de destino existe
+  ansible.builtin.file:
+    path: "{{ esxi_iso_custom_dir }}"
+    state: directory
+    mode: "0755"
+  become: true
+
+- name: Extrair conteúdo da ISO original (preservando nomes em maiúsculas)
+  ansible.builtin.shell:
+    cmd: |
+      xorriso -indev "{{ esxi_iso_src }}" \
+        -osirrox on \
+        -extract / "{{ esxi_ks_work_dir }}/custom/"
+  changed_when: true
+  become: true
+
+- name: Corrigir permissões do conteúdo extraído
+  ansible.builtin.shell:
+    cmd: "chmod -R u+w {{ esxi_ks_work_dir }}/custom"
+  changed_when: true
+  become: true
+
+- name: Gerar kickstart a partir do template (embutido na ISO)
+  ansible.builtin.template:
+    src: ks.cfg.j2
+    dest: "{{ esxi_ks_work_dir }}/custom/KS.CFG"
+    mode: "0644"
+  become: true
+
+- name: Construir kernelopt
+  ansible.builtin.set_fact:
+    _esxi_kernelopt: >-
+      ks=cdrom:/KS.CFG{{ ' allowLegacyCPU=true' if esxi_allow_legacy_cpu else '' }}
+
+- name: Configurar boot.cfg para usar kickstart embutido na ISO (BIOS)
+  ansible.builtin.lineinfile:
+    path: "{{ esxi_ks_work_dir }}/custom/BOOT.CFG"
+    regexp: '^kernelopt='
+    line: 'kernelopt={{ _esxi_kernelopt }}'
+  become: true
+
+- name: Configurar boot.cfg para usar kickstart embutido na ISO (EFI)
+  ansible.builtin.lineinfile:
+    path: "{{ esxi_ks_work_dir }}/custom/EFI/BOOT/BOOT.CFG"
+    regexp: '^kernelopt='
+    line: 'kernelopt={{ _esxi_kernelopt }}'
+  become: true
+
+- name: Obter parâmetros de boot da ISO original
+  ansible.builtin.shell:
+    cmd: |
+      xorriso -indev "{{ esxi_iso_src }}" \
+        -report_el_torito as_mkisofs 2>/dev/null \
+        | grep '^-' \
+        | grep -v '^-V ' \
+        | grep -v '^--modification-date'
+  register: _mkisofs_boot_flags
+  changed_when: false
+  become: true
+
+- name: Gerar ISO customizada
+  ansible.builtin.shell:
+    cmd: |
+      xorriso -as mkisofs \
+        -relaxed-filenames \
+        -J -R \
+        -o "{{ esxi_iso_custom_dir }}/{{ esxi_iso_custom_name }}" \
+        {{ _mkisofs_boot_flags.stdout_lines | join(' ') }} \
+        "{{ esxi_ks_work_dir }}/custom"
+  changed_when: true
+  become: true
+
+- name: Verificar ISO customizada gerada
+  ansible.builtin.stat:
+    path: "{{ esxi_iso_custom_dir }}/{{ esxi_iso_custom_name }}"
+  register: _iso_file
+  become: true
+  failed_when: not _iso_file.stat.exists
+
+- name: Limpar diretório de trabalho
+  ansible.builtin.file:
+    path: "{{ esxi_ks_work_dir }}"
+    state: absent
+  become: true

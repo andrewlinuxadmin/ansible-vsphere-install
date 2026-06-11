@@ -1,0 +1,71 @@
+---
+# =============================================================================
+# Validação
+# =============================================================================
+- name: Validar variáveis obrigatórias
+  ansible.builtin.assert:
+    that:
+      - vcenter_add_hosts_vcenter | length > 0
+      - vcenter_add_hosts_vcenter_password | length > 0
+      - vcenter_add_hosts_esxi_password | length > 0
+      - vcenter_add_hosts_list | length > 0
+    fail_msg: "Defina vcenter_add_hosts_vcenter, vcenter_add_hosts_vcenter_password, vcenter_add_hosts_esxi_password e vcenter_add_hosts_list"
+
+# =============================================================================
+# Criar Datacenter
+# =============================================================================
+- name: "Criar Datacenter '{{ vcenter_add_hosts_datacenter }}'"
+  community.vmware.vmware_datacenter:
+    hostname: "{{ vcenter_add_hosts_vcenter }}"
+    username: "{{ vcenter_add_hosts_vcenter_user }}"
+    password: "{{ vcenter_add_hosts_vcenter_password }}"
+    validate_certs: false
+    datacenter_name: "{{ vcenter_add_hosts_datacenter }}"
+    state: present
+  delegate_to: localhost
+
+# =============================================================================
+# Criar Cluster
+# =============================================================================
+- name: "Criar Cluster '{{ vcenter_add_hosts_cluster }}'"
+  community.vmware.vmware_cluster:
+    hostname: "{{ vcenter_add_hosts_vcenter }}"
+    username: "{{ vcenter_add_hosts_vcenter_user }}"
+    password: "{{ vcenter_add_hosts_vcenter_password }}"
+    validate_certs: false
+    datacenter_name: "{{ vcenter_add_hosts_datacenter }}"
+    cluster_name: "{{ vcenter_add_hosts_cluster }}"
+    state: present
+  delegate_to: localhost
+
+# =============================================================================
+# Adicionar hosts ESXi ao cluster
+# =============================================================================
+- name: "Adicionar ESXi '{{ item.hostname }}' ao vCenter"
+  community.vmware.vmware_host:
+    hostname: "{{ vcenter_add_hosts_vcenter }}"
+    username: "{{ vcenter_add_hosts_vcenter_user }}"
+    password: "{{ vcenter_add_hosts_vcenter_password }}"
+    validate_certs: false
+    datacenter: "{{ vcenter_add_hosts_datacenter }}"
+    cluster: "{{ vcenter_add_hosts_cluster }}"
+    esxi_hostname: "{{ item.ip if vcenter_add_hosts_use_ip else item.name }}"
+    esxi_username: "{{ vcenter_add_hosts_esxi_user }}"
+    esxi_password: "{{ vcenter_add_hosts_esxi_password }}"
+    state: present
+    add_connected: true
+    force_connection: true
+  delegate_to: localhost
+  loop: "{{ vcenter_add_hosts_list }}"
+  loop_control:
+    label: "{{ item.name }} ({{ item.ip }})"
+
+# =============================================================================
+# Resumo
+# =============================================================================
+- name: Hosts adicionados ao vCenter
+  ansible.builtin.debug:
+    msg: >
+      Datacenter: {{ vcenter_add_hosts_datacenter }}
+      Cluster: {{ vcenter_add_hosts_cluster }}
+      Hosts: {{ vcenter_add_hosts_list | map(attribute='name') | join(', ') }}

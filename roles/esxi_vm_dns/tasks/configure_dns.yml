@@ -1,0 +1,169 @@
+---
+# =============================================================================
+# Verificar se o DNS já está configurado
+# =============================================================================
+- name: "DNS - Verificar se named está rodando"
+  ansible.builtin.raw: "systemctl is-active named || true"
+  delegate_to: "{{ esxi_vm_dns_vm_ip }}"
+  vars:
+    ansible_user: "root"
+    ansible_password: "{{ esxi_vm_dns_root_password }}"
+    ansible_host_key_checking: false
+    ansible_connection: ssh
+    ansible_ssh_common_args: "-o UserKnownHostsFile=/dev/null"
+  register: _named_status
+  changed_when: false
+
+- name: "DNS - Verificar se zona forward existe"
+  ansible.builtin.raw: "test -f /var/named/db.{{ esxi_vm_dns_domain }} && echo EXISTS || echo MISSING"
+  delegate_to: "{{ esxi_vm_dns_vm_ip }}"
+  vars:
+    ansible_user: "root"
+    ansible_password: "{{ esxi_vm_dns_root_password }}"
+    ansible_host_key_checking: false
+    ansible_connection: ssh
+    ansible_ssh_common_args: "-o UserKnownHostsFile=/dev/null"
+  register: _zone_check
+  changed_when: false
+
+# =============================================================================
+# Configurar named.conf
+# =============================================================================
+- name: "DNS - Gerar named.conf"
+  ansible.builtin.raw: |
+    cat > /etc/named.conf << 'NAMEDEOF'
+    options {
+        listen-on port 53 { any; };
+        listen-on-v6 port 53 { none; };
+        directory "/var/named";
+        dump-file "/var/named/data/cache_dump.db";
+        statistics-file "/var/named/data/named_stats.txt";
+        allow-query { {{ esxi_vm_dns_allow_query }}; };
+        recursion yes;
+        forwarders {
+    {% for fwd in esxi_vm_dns_forwarders %}
+        {{ fwd }};
+    {% endfor %}
+        };
+        dnssec-validation no;
+    };
+
+    zone "{{ esxi_vm_dns_domain }}" IN {
+        type master;
+        file "db.{{ esxi_vm_dns_domain }}";
+        allow-update { none; };
+    };
+
+    zone "{{ esxi_vm_dns_reverse_network.split('.') | reverse | join('.') }}.in-addr.arpa" IN {
+        type master;
+        file "db.{{ esxi_vm_dns_reverse_network }}";
+        allow-update { none; };
+    };
+    NAMEDEOF
+  delegate_to: "{{ esxi_vm_dns_vm_ip }}"
+  vars:
+    ansible_user: "root"
+    ansible_password: "{{ esxi_vm_dns_root_password }}"
+    ansible_host_key_checking: false
+    ansible_connection: ssh
+    ansible_ssh_common_args: "-o UserKnownHostsFile=/dev/null"
+
+# =============================================================================
+# Zona forward
+# =============================================================================
+- name: "DNS - Gerar zona forward ({{ esxi_vm_dns_domain }})"
+  ansible.builtin.raw: |
+    cat > /var/named/db.{{ esxi_vm_dns_domain }} << 'FWDEOF'
+    $TTL 86400
+    @   IN  SOA {{ esxi_vm_dns_vm_hostname }}.{{ esxi_vm_dns_domain }}. admin.{{ esxi_vm_dns_domain }}. (
+            {{ '%Y%m%d01' | strftime }}  ; Serial
+            3600        ; Refresh
+            1800        ; Retry
+            604800      ; Expire
+            86400       ; Minimum TTL
+    )
+        IN  NS  {{ esxi_vm_dns_vm_hostname }}.{{ esxi_vm_dns_domain }}.
+
+    {{ esxi_vm_dns_vm_hostname }}  IN  A  {{ esxi_vm_dns_vm_ip }}
+    {% for record in esxi_vm_dns_records %}
+    {{ record.name }}  IN  A  {{ record.ip }}
+    {% endfor %}
+    FWDEOF
+    chown root:named /var/named/db.{{ esxi_vm_dns_domain }}
+    chmod 640 /var/named/db.{{ esxi_vm_dns_domain }}
+  delegate_to: "{{ esxi_vm_dns_vm_ip }}"
+  vars:
+    ansible_user: "root"
+    ansible_password: "{{ esxi_vm_dns_root_password }}"
+    ansible_host_key_checking: false
+    ansible_connection: ssh
+    ansible_ssh_common_args: "-o UserKnownHostsFile=/dev/null"
+
+# =============================================================================
+# Zona reversa
+# =============================================================================
+- name: "DNS - Gerar zona reversa ({{ esxi_vm_dns_reverse_network }})"
+  ansible.builtin.raw: |
+    cat > /var/named/db.{{ esxi_vm_dns_reverse_network }} << 'REVEOF'
+    $TTL 86400
+    @   IN  SOA {{ esxi_vm_dns_vm_hostname }}.{{ esxi_vm_dns_domain }}. admin.{{ esxi_vm_dns_domain }}. (
+            {{ '%Y%m%d01' | strftime }}  ; Serial
+            3600        ; Refresh
+            1800        ; Retry
+            604800      ; Expire
+            86400       ; Minimum TTL
+    )
+        IN  NS  {{ esxi_vm_dns_vm_hostname }}.{{ esxi_vm_dns_domain }}.
+
+    {{ esxi_vm_dns_vm_ip.split('.')[-1] }}  IN  PTR  {{ esxi_vm_dns_vm_hostname }}.{{ esxi_vm_dns_domain }}.
+    {% for record in esxi_vm_dns_records %}
+    {{ record.ip.split('.')[-1] }}  IN  PTR  {{ record.name }}.{{ esxi_vm_dns_domain }}.
+    {% endfor %}
+    REVEOF
+    chown root:named /var/named/db.{{ esxi_vm_dns_reverse_network }}
+    chmod 640 /var/named/db.{{ esxi_vm_dns_reverse_network }}
+  delegate_to: "{{ esxi_vm_dns_vm_ip }}"
+  vars:
+    ansible_user: "root"
+    ansible_password: "{{ esxi_vm_dns_root_password }}"
+    ansible_host_key_checking: false
+    ansible_connection: ssh
+    ansible_ssh_common_args: "-o UserKnownHostsFile=/dev/null"
+
+# =============================================================================
+# Habilitar e reiniciar named
+# =============================================================================
+- name: "DNS - Habilitar e reiniciar named"
+  ansible.builtin.raw: "systemctl enable named && systemctl restart named"
+  delegate_to: "{{ esxi_vm_dns_vm_ip }}"
+  vars:
+    ansible_user: "root"
+    ansible_password: "{{ esxi_vm_dns_root_password }}"
+    ansible_host_key_checking: false
+    ansible_connection: ssh
+    ansible_ssh_common_args: "-o UserKnownHostsFile=/dev/null"
+
+- name: "DNS - Abrir firewall para DNS"
+  ansible.builtin.raw: "firewall-cmd --permanent --add-service=dns && firewall-cmd --reload || true"
+  delegate_to: "{{ esxi_vm_dns_vm_ip }}"
+  vars:
+    ansible_user: "root"
+    ansible_password: "{{ esxi_vm_dns_root_password }}"
+    ansible_host_key_checking: false
+    ansible_connection: ssh
+    ansible_ssh_common_args: "-o UserKnownHostsFile=/dev/null"
+
+# =============================================================================
+# Verificação
+# =============================================================================
+- name: "DNS - Testar resolução forward"
+  ansible.builtin.raw: "dig @{{ esxi_vm_dns_vm_ip }} {{ (esxi_vm_dns_records | first).name }}.{{ esxi_vm_dns_domain }} +short"
+  delegate_to: localhost
+  register: _dns_test
+  changed_when: false
+  when: esxi_vm_dns_records | length > 0
+
+- name: "DNS - Resultado do teste"
+  ansible.builtin.debug:
+    msg: "Resolução de {{ (esxi_vm_dns_records | first).name }}.{{ esxi_vm_dns_domain }} → {{ _dns_test.stdout | trim }}"
+  when: esxi_vm_dns_records | length > 0

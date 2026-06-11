@@ -1,0 +1,36 @@
+---
+# =============================================================================
+# Conexão ao ESXi (via API)
+# =============================================================================
+esxi_network_host: ""
+esxi_network_user: "root"
+esxi_network_password: ""
+
+# =============================================================================
+# vSwitches
+# =============================================================================
+# Lista de vSwitches a criar, com uplinks em LAG (IP hash)
+#
+# Ex:
+#   - name: "vSwitchDados"
+#     uplinks: ["vmnic5", "vmnic11"]
+#   - name: "vSwitchStorage"
+#     uplinks: ["vmnic4", "vmnic10"]
+esxi_network_vswitches: []
+
+# MTU padrão dos vSwitches criados
+esxi_network_vswitch_mtu: 1500
+
+# =============================================================================
+# PortGroups
+# =============================================================================
+# Lista de PortGroups a criar
+#
+# Ex:
+#   - name: "portGroupDados"
+#     vswitch: "vSwitchDados"
+#     vlan_id: 370
+#   - name: "portGroupStorage"
+#     vswitch: "vSwitchStorage"
+#     vlan_id: 0
+esxi_network_portgroups: []

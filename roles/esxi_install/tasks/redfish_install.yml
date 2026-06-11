@@ -1,0 +1,347 @@
+---
+- name: Construir baseuri do Redfish
+  ansible.builtin.set_fact:
+    _redfish_baseuri: "{{ esxi_bmc_host }}:{{ esxi_bmc_port }}"
+
+# =========================================================================
+# Auto-detecção de resource_id (System e Manager)
+# =========================================================================
+- name: Detectar System resource_id
+  ansible.builtin.include_tasks: detect_resource_id.yml
+  vars:
+    _detect_category: Systems
+    _detect_command: GetSystemInventory
+    _detect_fact_key: system
+    _detect_manual_id: "{{ esxi_redfish_resource_id }}"
+    _detect_var_name: _resource_id
+
+- name: Detectar Manager resource_id
+  ansible.builtin.include_tasks: detect_resource_id.yml
+  vars:
+    _detect_category: Manager
+    _detect_command: GetManagerInventory
+    _detect_fact_key: manager
+    _detect_manual_id: "{{ esxi_redfish_manager_id }}"
+    _detect_var_name: _manager_id
+
+# =========================================================================
+# Informações do sistema + auto-detecção do vendor
+# =========================================================================
+- name: Obter informações do sistema
+  community.general.redfish_info:
+    category: Systems
+    command: GetSystemInventory
+    baseuri: "{{ _redfish_baseuri }}"
+    username: "{{ esxi_bmc_user }}"
+    password: "{{ esxi_bmc_password }}"
+    validate_certs: "{{ esxi_bmc_validate_certs }}"
+    timeout: "{{ esxi_redfish_timeout }}"
+  register: _redfish_system
+  delegate_to: localhost
+  retries: "{{ esxi_redfish_retry_count }}"
+  delay: "{{ esxi_redfish_retry_delay }}"
+  until: _redfish_system is succeeded
+
+- name: Localizar sistema pelo resource_id
+  ansible.builtin.set_fact:
+    _system_entry: >-
+      {{ _redfish_system.redfish_facts.system.entries
+         | selectattr('1.Id', 'equalto', _resource_id)
+         | map(attribute='1')
+         | first }}
+
+- name: Registrar estado de energia atual
+  ansible.builtin.set_fact:
+    _power_state: "{{ _system_entry.PowerState | default('Unknown') }}"
+
+- name: Detectar vendor do BMC
+  ansible.builtin.set_fact:
+    _bmc_is_dell: "{{ 'Dell' in (_system_entry.Manufacturer | default('')) }}"
+
+- name: Exibir estado do servidor
+  ansible.builtin.debug:
+    msg: >
+      Servidor: {{ _system_entry.Manufacturer | default('N/A') }}
+      {{ _system_entry.Model | default(_system_entry.Name | default('N/A')) }} -
+      PowerState: {{ _power_state }} -
+      RAM: {{ _system_entry.MemorySummary.TotalSystemMemoryGiB | default('N/A') }} GiB -
+      Vendor Dell: {{ _bmc_is_dell }}
+
+# =========================================================================
+# Pre-flight: verificar BMC antes de operar
+# =========================================================================
+- name: Executar pre-flight checks do BMC
+  ansible.builtin.include_tasks: preflight_bmc.yml
+
+# =========================================================================
+# Virtual Media (NFS) - com block/rescue
+# =========================================================================
+- name: Construir URL NFS da ISO customizada
+  ansible.builtin.set_fact:
+    _esxi_iso_nfs_url: "{{ esxi_nfs_server_ip }}:{{ esxi_nfs_export_path | regex_replace('/$', '') }}/{{ esxi_iso_custom_name }}"
+
+- name: Exibir URL NFS da ISO
+  ansible.builtin.debug:
+    msg: "Virtual Media NFS: {{ _esxi_iso_nfs_url }}"
+
+- name: "Virtual Media - Inserir ISO"
+  block:
+    - name: Inserir ISO customizada via Virtual Media (NFS)
+      community.general.redfish_command:
+        category: Manager
+        command: VirtualMediaInsert
+        baseuri: "{{ _redfish_baseuri }}"
+        username: "{{ esxi_bmc_user }}"
+        password: "{{ esxi_bmc_password }}"
+        validate_certs: "{{ esxi_bmc_validate_certs }}"
+        timeout: "{{ esxi_redfish_timeout }}"
+        resource_id: "{{ _manager_id }}"
+        virtual_media:
+          image_url: "{{ _esxi_iso_nfs_url }}"
+          media_types:
+            - CD
+            - DVD
+          inserted: true
+          write_protected: true
+      delegate_to: localhost
+      register: _vmedia_insert
+      retries: "{{ esxi_redfish_retry_count }}"
+      delay: "{{ esxi_redfish_retry_delay }}"
+      until: _vmedia_insert is succeeded
+
+  rescue:
+    - name: "Virtual Media RESCUE - Insert falhou"
+      ansible.builtin.debug:
+        msg: "Virtual Media Insert falhou após {{ esxi_redfish_retry_count }} tentativas."
+
+    - name: "Virtual Media RESCUE - Reset do BMC (Dell)"
+      community.general.redfish_command:
+        category: Manager
+        command: GracefulRestart
+        baseuri: "{{ _redfish_baseuri }}"
+        username: "{{ esxi_bmc_user }}"
+        password: "{{ esxi_bmc_password }}"
+        validate_certs: "{{ esxi_bmc_validate_certs }}"
+        timeout: "{{ esxi_redfish_timeout }}"
+        resource_id: "{{ _manager_id }}"
+      delegate_to: localhost
+      when: _bmc_is_dell | bool
+
+    - name: "Virtual Media RESCUE - Aguardar BMC reiniciar"
+      ansible.builtin.pause:
+        seconds: 30
+      when: _bmc_is_dell | bool
+
+    - name: "Virtual Media RESCUE - Aguardar BMC voltar"
+      community.general.redfish_info:
+        category: Manager
+        command: GetManagerInventory
+        baseuri: "{{ _redfish_baseuri }}"
+        username: "{{ esxi_bmc_user }}"
+        password: "{{ esxi_bmc_password }}"
+        validate_certs: "{{ esxi_bmc_validate_certs }}"
+        timeout: 30
+      register: _bmc_up
+      delegate_to: localhost
+      retries: "{{ (esxi_idrac_reset_wait / 15) | int }}"
+      delay: 15
+      until: _bmc_up is succeeded
+      when: _bmc_is_dell | bool
+
+    - name: "Virtual Media RESCUE - Retry final após reset"
+      community.general.redfish_command:
+        category: Manager
+        command: VirtualMediaInsert
+        baseuri: "{{ _redfish_baseuri }}"
+        username: "{{ esxi_bmc_user }}"
+        password: "{{ esxi_bmc_password }}"
+        validate_certs: "{{ esxi_bmc_validate_certs }}"
+        timeout: "{{ esxi_redfish_timeout }}"
+        resource_id: "{{ _manager_id }}"
+        virtual_media:
+          image_url: "{{ _esxi_iso_nfs_url }}"
+          media_types:
+            - CD
+            - DVD
+          inserted: true
+          write_protected: true
+      delegate_to: localhost
+
+# =========================================================================
+# Verificar Virtual Media montada
+# =========================================================================
+- name: "Verificar Virtual Media - Obter estado"
+  community.general.redfish_info:
+    category: Manager
+    command: GetVirtualMedia
+    baseuri: "{{ _redfish_baseuri }}"
+    username: "{{ esxi_bmc_user }}"
+    password: "{{ esxi_bmc_password }}"
+    validate_certs: "{{ esxi_bmc_validate_certs }}"
+    timeout: "{{ esxi_redfish_timeout }}"
+  register: _vmedia_check
+  delegate_to: localhost
+
+- name: "Verificar Virtual Media - Localizar slot"
+  ansible.builtin.set_fact:
+    _vmedia_cd_check: >-
+      {{ _vmedia_check.redfish_facts.virtual_media.entries
+         | map(attribute='1') | first | default([])
+         | selectattr('Id', 'equalto', esxi_vmedia_slot_id) | first | default({}) }}
+
+- name: "Verificar Virtual Media - Confirmar ISO montada"
+  ansible.builtin.assert:
+    that:
+      - _vmedia_cd_check.Image is defined
+      - _vmedia_cd_check.Image | length > 0
+    fail_msg: >
+      FALHA: Virtual Media {{ esxi_vmedia_slot_id }} não tem imagem montada!
+      Image={{ _vmedia_cd_check.Image | default('vazio') }},
+      ConnectedVia={{ _vmedia_cd_check.ConnectedVia | default('N/A') }}
+
+- name: "Verificar Virtual Media - OK"
+  ansible.builtin.debug:
+    msg: >
+      Virtual Media {{ esxi_vmedia_slot_id }} confirmada:
+      Image={{ _vmedia_cd_check.Image }},
+      ConnectedVia={{ _vmedia_cd_check.ConnectedVia | default('N/A') }}
+
+# =========================================================================
+# Boot - Dell: OEM ImportSystemConfiguration (VCD-DVD)
+#        Outros: Redfish padrão SetOneTimeBoot (Cd)
+# =========================================================================
+- name: "Boot Dell - Configurar boot pelo Virtual CD via OEM"
+  block:
+    - name: "Boot Dell - ImportSystemConfiguration (VCD-DVD + BootOnce)"
+      ansible.builtin.uri:
+        url: "{{ esxi_bmc_protocol }}://{{ _redfish_baseuri }}/redfish/v1/Managers/{{ _manager_id }}/Actions/Oem/EID_674_Manager.ImportSystemConfiguration"
+        method: POST
+        user: "{{ esxi_bmc_user }}"
+        password: "{{ esxi_bmc_password }}"
+        validate_certs: "{{ esxi_bmc_validate_certs }}"
+        force_basic_auth: true
+        timeout: "{{ esxi_redfish_timeout }}"
+        body_format: json
+        body:
+          ShareParameters:
+            Target: "ALL"
+          ImportBuffer: '<SystemConfiguration><Component FQDD="iDRAC.Embedded.1"><Attribute Name="ServerBoot.1#BootOnce">Enabled</Attribute><Attribute Name="ServerBoot.1#FirstBootDevice">VCD-DVD</Attribute></Component></SystemConfiguration>'
+        status_code: [200, 202]
+      delegate_to: localhost
+      register: _dell_boot
+      retries: "{{ esxi_redfish_retry_count }}"
+      delay: "{{ esxi_redfish_retry_delay }}"
+      until: _dell_boot is succeeded
+
+  rescue:
+    - name: "Boot Dell RESCUE - Executar preflight"
+      ansible.builtin.include_tasks: preflight_bmc.yml
+
+    - name: "Boot Dell RESCUE - Retry ImportSystemConfiguration"
+      ansible.builtin.uri:
+        url: "{{ esxi_bmc_protocol }}://{{ _redfish_baseuri }}/redfish/v1/Managers/{{ _manager_id }}/Actions/Oem/EID_674_Manager.ImportSystemConfiguration"
+        method: POST
+        user: "{{ esxi_bmc_user }}"
+        password: "{{ esxi_bmc_password }}"
+        validate_certs: "{{ esxi_bmc_validate_certs }}"
+        force_basic_auth: true
+        timeout: "{{ esxi_redfish_timeout }}"
+        body_format: json
+        body:
+          ShareParameters:
+            Target: "ALL"
+          ImportBuffer: '<SystemConfiguration><Component FQDD="iDRAC.Embedded.1"><Attribute Name="ServerBoot.1#BootOnce">Enabled</Attribute><Attribute Name="ServerBoot.1#FirstBootDevice">VCD-DVD</Attribute></Component></SystemConfiguration>'
+        status_code: [200, 202]
+      delegate_to: localhost
+      retries: "{{ esxi_redfish_retry_count }}"
+      delay: "{{ esxi_redfish_retry_delay }}"
+      register: _dell_boot_retry
+      until: _dell_boot_retry is succeeded
+  when: _bmc_is_dell | bool
+
+- name: "Boot Redfish - Configurar boot pelo CD (não-Dell)"
+  block:
+    - name: "Boot Redfish - SetOneTimeBoot Cd"
+      community.general.redfish_command:
+        category: Systems
+        command: SetOneTimeBoot
+        baseuri: "{{ _redfish_baseuri }}"
+        username: "{{ esxi_bmc_user }}"
+        password: "{{ esxi_bmc_password }}"
+        validate_certs: "{{ esxi_bmc_validate_certs }}"
+        timeout: "{{ esxi_redfish_timeout }}"
+        resource_id: "{{ _resource_id }}"
+        bootdevice: Cd
+      delegate_to: localhost
+
+  rescue:
+    - name: "Boot Redfish RESCUE - Retry SetOneTimeBoot"
+      community.general.redfish_command:
+        category: Systems
+        command: SetOneTimeBoot
+        baseuri: "{{ _redfish_baseuri }}"
+        username: "{{ esxi_bmc_user }}"
+        password: "{{ esxi_bmc_password }}"
+        validate_certs: "{{ esxi_bmc_validate_certs }}"
+        timeout: "{{ esxi_redfish_timeout }}"
+        resource_id: "{{ _resource_id }}"
+        bootdevice: Cd
+      delegate_to: localhost
+      retries: "{{ esxi_redfish_retry_count }}"
+      delay: "{{ esxi_redfish_retry_delay }}"
+      until: _boot_retry is succeeded
+      register: _boot_retry
+  when: not (_bmc_is_dell | bool)
+
+- name: "Boot - Configuração concluída"
+  ansible.builtin.debug:
+    msg: >-
+      Boot configurado:
+      {% if _bmc_is_dell | bool %}Dell OEM VCD-DVD + BootOnce{% else %}Redfish SetOneTimeBoot Cd{% endif %}
+
+# =========================================================================
+# Power - com retries
+# =========================================================================
+- name: Desligar servidor (se ligado)
+  community.general.redfish_command:
+    category: Systems
+    command: PowerForceOff
+    baseuri: "{{ _redfish_baseuri }}"
+    username: "{{ esxi_bmc_user }}"
+    password: "{{ esxi_bmc_password }}"
+    validate_certs: "{{ esxi_bmc_validate_certs }}"
+    timeout: "{{ esxi_redfish_timeout }}"
+    resource_id: "{{ _resource_id }}"
+  delegate_to: localhost
+  retries: "{{ esxi_redfish_retry_count }}"
+  delay: 10
+  register: _power_off
+  until: _power_off is succeeded
+  when: _power_state == 'On'
+
+- name: Aguardar servidor desligar
+  ansible.builtin.pause:
+    seconds: 15
+  when: _power_state == 'On'
+
+- name: Ligar servidor para iniciar instalação
+  community.general.redfish_command:
+    category: Systems
+    command: PowerOn
+    baseuri: "{{ _redfish_baseuri }}"
+    username: "{{ esxi_bmc_user }}"
+    password: "{{ esxi_bmc_password }}"
+    validate_certs: "{{ esxi_bmc_validate_certs }}"
+    timeout: "{{ esxi_redfish_timeout }}"
+    resource_id: "{{ _resource_id }}"
+  delegate_to: localhost
+  retries: "{{ esxi_redfish_retry_count }}"
+  delay: 10
+  register: _power_on
+  until: _power_on is succeeded
+
+- name: Instalação do ESXi iniciada
+  ansible.builtin.debug:
+    msg: >
+      Servidor ligado e bootando pela ISO customizada.
+      A instalação do ESXi está em andamento via kickstart.

@@ -1,0 +1,62 @@
+---
+# =============================================================================
+# Validação
+# =============================================================================
+- name: Validar variáveis obrigatórias
+  ansible.builtin.assert:
+    that:
+      - esxi_network_host | length > 0
+      - esxi_network_password | length > 0
+    fail_msg: "Defina esxi_network_host e esxi_network_password"
+
+# =============================================================================
+# vSwitches com LAG (IP hash + uplinks ativos) - API
+# =============================================================================
+- name: "vSwitch - Criar com uplinks e LAG (IP hash)"
+  community.vmware.vmware_vswitch:
+    hostname: "{{ esxi_network_host }}"
+    username: "{{ esxi_network_user }}"
+    password: "{{ esxi_network_password }}"
+    validate_certs: false
+    esxi_hostname: "{{ esxi_network_host }}"
+    switch: "{{ item.name }}"
+    nics: "{{ item.uplinks }}"
+    mtu: "{{ item.mtu | default(esxi_network_vswitch_mtu) }}"
+    teaming:
+      load_balancing: loadbalance_ip
+      active_adapters: "{{ item.uplinks }}"
+    state: present
+  delegate_to: localhost
+  loop: "{{ esxi_network_vswitches }}"
+  loop_control:
+    label: "{{ item.name }} ({{ item.uplinks | join(', ') }})"
+
+# =============================================================================
+# PortGroups - API
+# =============================================================================
+- name: "PortGroup - Criar"
+  community.vmware.vmware_portgroup:
+    hostname: "{{ esxi_network_host }}"
+    username: "{{ esxi_network_user }}"
+    password: "{{ esxi_network_password }}"
+    validate_certs: false
+    hosts:
+      - "{{ esxi_network_host }}"
+    switch: "{{ item.vswitch }}"
+    portgroup: "{{ item.name }}"
+    vlan_id: "{{ item.vlan_id }}"
+    state: present
+  delegate_to: localhost
+  loop: "{{ esxi_network_portgroups }}"
+  loop_control:
+    label: "{{ item.name }} (VLAN {{ item.vlan_id }}, {{ item.vswitch }})"
+
+# =============================================================================
+# Resumo
+# =============================================================================
+- name: Rede configurada
+  ansible.builtin.debug:
+    msg: >
+      ESXi {{ esxi_network_host }} - Rede configurada:
+      vSwitches: {{ esxi_network_vswitches | map(attribute='name') | join(', ') }}
+      PortGroups: {{ esxi_network_portgroups | map(attribute='name') | join(', ') }}

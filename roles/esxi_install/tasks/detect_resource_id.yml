@@ -1,0 +1,33 @@
+---
+# Parâmetros esperados:
+#   _detect_category:    "Systems" ou "Manager"
+#   _detect_command:     "GetSystemInventory" ou "GetManagerInventory"
+#   _detect_fact_key:    "system" ou "manager"  (chave em redfish_facts)
+#   _detect_manual_id:   valor manual (vazio = auto-detectar)
+#   _detect_var_name:    nome do fact a definir ("_resource_id" ou "_manager_id")
+
+- name: "Detectar {{ _detect_category }} resource_id via Redfish"
+  community.general.redfish_info:
+    category: "{{ _detect_category }}"
+    command: "{{ _detect_command }}"
+    baseuri: "{{ _redfish_baseuri }}"
+    username: "{{ esxi_bmc_user }}"
+    password: "{{ esxi_bmc_password }}"
+    validate_certs: "{{ esxi_bmc_validate_certs }}"
+    timeout: "{{ esxi_redfish_timeout }}"
+  register: _detect_result
+  delegate_to: localhost
+  retries: "{{ esxi_redfish_retry_count }}"
+  delay: "{{ esxi_redfish_retry_delay }}"
+  until: _detect_result is succeeded
+  when: _detect_manual_id | length == 0
+
+- name: "Definir {{ _detect_var_name }} (auto-detectado)"
+  ansible.builtin.set_fact:
+    "{{ _detect_var_name }}": "{{ _detect_result.redfish_facts[_detect_fact_key].entries[0][1].Id }}"
+  when: _detect_manual_id | length == 0
+
+- name: "Definir {{ _detect_var_name }} (manual)"
+  ansible.builtin.set_fact:
+    "{{ _detect_var_name }}": "{{ _detect_manual_id }}"
+  when: _detect_manual_id | length > 0

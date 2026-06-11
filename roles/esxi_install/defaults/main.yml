@@ -1,0 +1,164 @@
+---
+# =============================================================================
+# BMC / Redfish
+# =============================================================================
+esxi_bmc_host: ""
+esxi_bmc_port: 443
+esxi_bmc_protocol: "https"
+esxi_bmc_user: "root"
+esxi_bmc_password: ""
+esxi_bmc_validate_certs: false
+
+# ID do slot de Virtual Media para CD/DVD (depende do modelo/fabricante)
+# Dell iDRAC: "CD"
+# Lenovo XCC: "EXT1" ou "1" (verificar no hardware)
+esxi_vmedia_slot_id: "CD"
+
+# Resource ID do sistema no Redfish (auto-detectado se vazio)
+# Ex iDRAC: System.Embedded.1
+# Ex iLO:   1
+esxi_redfish_resource_id: ""
+
+# Resource ID do Manager no Redfish (auto-detectado se vazio)
+# Ex iDRAC: iDRAC.Embedded.1
+# Ex iLO:   1
+esxi_redfish_manager_id: ""
+
+# Timeout para operações Redfish (segundos)
+esxi_redfish_timeout: 600
+
+# Retries para operações Redfish que podem falhar transitoriamente
+esxi_redfish_retry_count: 3
+esxi_redfish_retry_delay: 30
+
+# Tempo de espera (segundos) após reset do iDRAC para voltar a responder
+esxi_idrac_reset_wait: 180
+
+
+# =============================================================================
+# ISO e Kickstart
+# =============================================================================
+esxi_iso_src: ""
+
+# Permitir instalação em CPUs antigas (suprime CPU_SUPPORT_WARNING)
+esxi_allow_legacy_cpu: true
+esxi_ks_work_dir: "/tmp/esxi_ks_{{ esxi_bmc_host }}"
+
+# Nome do arquivo da ISO customizada gerada com kickstart embutido
+# Usa o IP da BMC para permitir instalação paralela de múltiplos servidores
+esxi_iso_custom_name: "esxi_custom_{{ esxi_bmc_host }}.iso"
+
+# Diretório onde a ISO customizada será salva
+# Deve ser exportado via NFS para o iDRAC montar via Virtual Media
+esxi_iso_custom_dir: "/mnt/isos"
+
+# IP do servidor NFS que exporta esxi_iso_custom_dir (para Virtual Media do iDRAC)
+# Ex: 10.233.72.70
+esxi_nfs_server_ip: ""
+
+# Caminho do export NFS no servidor (normalmente igual a esxi_iso_custom_dir)
+esxi_nfs_export_path: "{{ esxi_iso_custom_dir }}"
+
+# =============================================================================
+# Credenciais do ESXi
+# =============================================================================
+esxi_root_password: "ansible12345!"
+
+# =============================================================================
+# Instalação - Disco
+# =============================================================================
+# Aceita "firstdisk" ou um dispositivo específico (ex: "mpx.vmhba0:C0:T0:L0")
+esxi_install_disk: "firstdisk"
+# Tipo de disco para firstdisk: local, remote, usb (vazio = qualquer)
+esxi_install_disk_type: "local"
+# true = limpar partições existentes
+esxi_install_overwrite: true
+
+# =============================================================================
+# Rede de gerenciamento (vmk0)
+# =============================================================================
+# "dhcp" ou "static"
+esxi_network_type: "dhcp"
+
+# Configuração para IP fixo (ignorado se esxi_network_type == "dhcp")
+esxi_network_ip: ""
+esxi_network_netmask: "255.255.255.0"
+esxi_network_gateway: ""
+esxi_network_vlan_id: ""
+esxi_network_hostname: "{{ inventory_hostname }}"
+esxi_network_dns:
+  - "8.8.8.8"
+  - "8.8.4.4"
+esxi_network_search_domains: []
+
+# Interface física para vmk0 (vmnic0 padrão)
+esxi_network_vmnic: "vmnic0"
+
+# =============================================================================
+# Configurações pós-instalação do ESXi
+# =============================================================================
+
+# --- SSH ---
+esxi_ssh_enabled: true
+esxi_ssh_warning_suppress: true
+
+# --- Shell ---
+esxi_shell_enabled: true
+esxi_shell_timeout: 0
+esxi_shell_interactive_timeout: 0
+
+# --- NTP ---
+esxi_ntp_enabled: true
+esxi_ntp_servers:
+  - "a.ntp.br"
+  - "b.ntp.br"
+
+# --- Syslog ---
+esxi_syslog_enabled: false
+esxi_syslog_host: ""
+esxi_syslog_logdir: "[] /scratch/log"
+
+# --- SNMP ---
+esxi_snmp_enabled: false
+esxi_snmp_community: "public"
+
+# --- Firewall ---
+# Lista de serviços do firewall a habilitar
+# Ex: ["sshServer", "ntpClient", "httpClient", "syslog", "snmp"]
+esxi_firewall_services:
+  - "sshServer"
+  - "ntpClient"
+
+# --- Power Policy ---
+# "static" = High Performance, "dynamic" = Balanced, "low" = Low Power
+esxi_power_policy: "static"
+
+# --- Scratch ---
+esxi_scratch_location: ""
+
+# --- Advanced Settings ---
+# Dicionário de configurações avançadas do ESXi
+# Ex: { "UserVars.SuppressShellWarning": 1, "Mem.ShareForceSalting": 2 }
+esxi_advanced_settings: {}
+
+# --- vSwitch ---
+esxi_vswitch_name: "vSwitch0"
+esxi_vswitch_mtu: 1500
+
+# --- Portgroups ---
+# Lista de portgroups adicionais a criar
+# - name: "VLAN100"
+#   vswitch: "vSwitch0"
+#   vlan_id: 100
+esxi_portgroups: []
+
+# =============================================================================
+# Licença
+# =============================================================================
+esxi_license_key: ""
+
+# =============================================================================
+# Timeouts
+# =============================================================================
+esxi_install_timeout: 9000
+esxi_post_install_delay: 1200

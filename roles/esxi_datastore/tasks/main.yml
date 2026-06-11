@@ -1,0 +1,155 @@
+---
+# =============================================================================
+# Validação
+# =============================================================================
+- name: Validar variáveis obrigatórias
+  ansible.builtin.assert:
+    that:
+      - esxi_datastore_host | length > 0
+      - esxi_datastore_password | length > 0
+      - esxi_datastore_name | length > 0
+    fail_msg: "Defina esxi_datastore_host, esxi_datastore_password e esxi_datastore_name"
+
+# =============================================================================
+# Auto-detectar disco local via API
+# =============================================================================
+- name: "Datastore - Obter discos SCSI do host (API)"
+  community.vmware.vmware_host_scsidisk_info:
+    hostname: "{{ esxi_datastore_host }}"
+    username: "{{ esxi_datastore_user }}"
+    password: "{{ esxi_datastore_password }}"
+    validate_certs: false
+    esxi_hostname: "{{ esxi_datastore_host }}"
+  delegate_to: localhost
+  register: _scsi_info
+  when: esxi_datastore_disk | length == 0
+
+- name: "Datastore - Extrair discos locais do tipo disk"
+  ansible.builtin.set_fact:
+    _local_disks: >-
+      {{ _scsi_info.hosts_scsidisk_info.values() | first
+         | selectattr('local_disk', 'equalto', true)
+         | selectattr('device_type', 'equalto', 'disk')
+         | rejectattr('block', 'none')
+         | sort(attribute='block', reverse=true)
+         | list }}
+  when: esxi_datastore_disk | length == 0
+
+- name: "Datastore - Validar que há disco local disponível"
+  ansible.builtin.assert:
+    that:
+      - _local_disks | length > 0
+    fail_msg: "Nenhum disco local encontrado no ESXi"
+  when: esxi_datastore_disk | length == 0
+
+- name: "Datastore - Selecionar disco"
+  ansible.builtin.set_fact:
+    _ds_disk: >-
+      {{ esxi_datastore_disk if esxi_datastore_disk | length > 0
+         else (_local_disks | first).canonical_name | lower }}
+
+- name: "Datastore - Disco selecionado"
+  ansible.builtin.debug:
+    msg: "Disco para datastore '{{ esxi_datastore_name }}': {{ _ds_disk }}"
+
+# =============================================================================
+# Verificar se o datastore já existe (API)
+# =============================================================================
+- name: "Datastore - Verificar existência (API)"
+  community.vmware.vmware_datastore_info:
+    hostname: "{{ esxi_datastore_host }}"
+    username: "{{ esxi_datastore_user }}"
+    password: "{{ esxi_datastore_password }}"
+    validate_certs: false
+  delegate_to: localhost
+  register: _ds_info
+
+- name: "Datastore - Verificar se já existe"
+  ansible.builtin.set_fact:
+    _ds_exists: >-
+      {{ _ds_info.datastores
+         | selectattr('name', 'equalto', esxi_datastore_name)
+         | list | length > 0 }}
+
+# =============================================================================
+# Criar datastore via SSH (partição + VMFS6)
+# =============================================================================
+- name: "Datastore - Já existe"
+  ansible.builtin.debug:
+    msg: "Datastore '{{ esxi_datastore_name }}' já existe, pulando criação."
+  when: _ds_exists | bool
+
+- name: "Datastore - Obter último setor utilizável"
+  ansible.builtin.raw: "partedUtil getUsableSectors /vmfs/devices/disks/{{ _ds_disk }} | awk '{print $2}'"
+  delegate_to: "{{ esxi_datastore_host }}"
+  vars:
+    ansible_user: "{{ esxi_datastore_user }}"
+    ansible_password: "{{ esxi_datastore_password }}"
+    ansible_host_key_checking: false
+    ansible_connection: ssh
+    ansible_ssh_common_args: "-o UserKnownHostsFile=/dev/null"
+  register: _end_sector
+  changed_when: false
+  when: not (_ds_exists | bool)
+
+- name: "Datastore - Obter próximo número de partição"
+  ansible.builtin.raw: "partedUtil getptbl /vmfs/devices/disks/{{ _ds_disk }} | tail -1 | awk '{print $1 + 1}'"
+  delegate_to: "{{ esxi_datastore_host }}"
+  vars:
+    ansible_user: "{{ esxi_datastore_user }}"
+    ansible_password: "{{ esxi_datastore_password }}"
+    ansible_host_key_checking: false
+    ansible_connection: ssh
+    ansible_ssh_common_args: "-o UserKnownHostsFile=/dev/null"
+  register: _next_part
+  changed_when: false
+  when: not (_ds_exists | bool)
+
+- name: "Datastore - Obter primeiro setor livre"
+  ansible.builtin.raw: "partedUtil getptbl /vmfs/devices/disks/{{ _ds_disk }} | tail -1 | awk '{print $3 + 1}'"
+  delegate_to: "{{ esxi_datastore_host }}"
+  vars:
+    ansible_user: "{{ esxi_datastore_user }}"
+    ansible_password: "{{ esxi_datastore_password }}"
+    ansible_host_key_checking: false
+    ansible_connection: ssh
+    ansible_ssh_common_args: "-o UserKnownHostsFile=/dev/null"
+  register: _start_sector
+  changed_when: false
+  when: not (_ds_exists | bool)
+
+- name: "Datastore - Validar que há espaço livre no disco"
+  ansible.builtin.assert:
+    that:
+      - (_end_sector.stdout | trim | int) > (_start_sector.stdout | trim | int)
+    fail_msg: "Não há espaço livre no disco {{ _ds_disk }} para criar o datastore"
+  when: not (_ds_exists | bool)
+
+- name: "Datastore - Criar partição VMFS no espaço livre"
+  ansible.builtin.raw: "partedUtil add /vmfs/devices/disks/{{ _ds_disk }} gpt '{{ _next_part.stdout | trim }} {{ _start_sector.stdout | trim }} {{ _end_sector.stdout | trim }} AA31E02A400F11DB9590000C2911D1B8 0'"
+  delegate_to: "{{ esxi_datastore_host }}"
+  vars:
+    ansible_user: "{{ esxi_datastore_user }}"
+    ansible_password: "{{ esxi_datastore_password }}"
+    ansible_host_key_checking: false
+    ansible_connection: ssh
+    ansible_ssh_common_args: "-o UserKnownHostsFile=/dev/null"
+  when: not (_ds_exists | bool)
+
+- name: "Datastore - Formatar como VMFS6 ('{{ esxi_datastore_name }}')"
+  ansible.builtin.raw: "vmkfstools -C vmfs6 -S '{{ esxi_datastore_name }}' /vmfs/devices/disks/{{ _ds_disk }}:{{ _next_part.stdout | trim }}"
+  delegate_to: "{{ esxi_datastore_host }}"
+  vars:
+    ansible_user: "{{ esxi_datastore_user }}"
+    ansible_password: "{{ esxi_datastore_password }}"
+    ansible_host_key_checking: false
+    ansible_connection: ssh
+    ansible_ssh_common_args: "-o UserKnownHostsFile=/dev/null"
+  when: not (_ds_exists | bool)
+
+# =============================================================================
+# Resumo
+# =============================================================================
+- name: Datastore configurado
+  ansible.builtin.debug:
+    msg: "Datastore '{{ esxi_datastore_name }}' no disco {{ _ds_disk }}"

@@ -1,0 +1,158 @@
+#
+# Kickstart ESXi - Gerado automaticamente pelo Ansible
+#
+
+vmaccepteula
+
+rootpw {{ esxi_root_password }}
+
+{% if esxi_install_disk == "firstdisk" %}
+{% if esxi_install_disk_type %}
+install --firstdisk={{ esxi_install_disk_type }} --overwritevmfs{% if esxi_install_overwrite %} --novmfsondisk{% endif %}
+
+{% else %}
+install --firstdisk --overwritevmfs{% if esxi_install_overwrite %} --novmfsondisk{% endif %}
+
+{% endif %}
+{% else %}
+install --disk={{ esxi_install_disk }} --overwritevmfs{% if esxi_install_overwrite %} --novmfsondisk{% endif %}
+
+{% endif %}
+
+{% if esxi_network_type == "dhcp" %}
+network --bootproto=dhcp --device={{ esxi_network_vmnic }}{% if esxi_network_vlan_id %} --vlanid={{ esxi_network_vlan_id }}{% endif %}
+
+{% else %}
+network --bootproto=static --device={{ esxi_network_vmnic }} --ip={{ esxi_network_ip }} --netmask={{ esxi_network_netmask }} --gateway={{ esxi_network_gateway }}{% if esxi_network_dns | default([]) | length > 0 %} --nameserver={{ esxi_network_dns | join(",") }}{% endif %} --hostname={{ esxi_network_hostname }}{% if esxi_network_vlan_id %} --vlanid={{ esxi_network_vlan_id }}{% endif %}
+
+{% endif %}
+
+reboot
+
+%firstboot --interpreter=busybox
+
+# Aguardar serviços estarem prontos
+sleep 30
+
+# --- SSH ---
+{% if esxi_ssh_enabled %}
+vim-cmd hostsvc/enable_ssh
+vim-cmd hostsvc/start_ssh
+{% else %}
+vim-cmd hostsvc/stop_ssh
+vim-cmd hostsvc/disable_ssh
+{% endif %}
+
+# --- Shell ---
+{% if esxi_shell_enabled %}
+vim-cmd hostsvc/enable_esx_shell
+vim-cmd hostsvc/start_esx_shell
+{% else %}
+vim-cmd hostsvc/stop_esx_shell
+vim-cmd hostsvc/disable_esx_shell
+{% endif %}
+
+{% if esxi_shell_timeout is defined and esxi_shell_timeout >= 0 %}
+esxcli system settings advanced set -o /UserVars/ESXiShellTimeOut -i {{ esxi_shell_timeout }}
+{% endif %}
+{% if esxi_shell_interactive_timeout is defined and esxi_shell_interactive_timeout >= 0 %}
+esxcli system settings advanced set -o /UserVars/ESXiShellInteractiveTimeOut -i {{ esxi_shell_interactive_timeout }}
+{% endif %}
+
+# --- Suprimir aviso SSH ---
+{% if esxi_ssh_warning_suppress %}
+esxcli system settings advanced set -o /UserVars/SuppressShellWarning -i 1
+{% endif %}
+
+# --- NTP ---
+{% if esxi_ntp_enabled %}
+cat > /etc/ntp.conf << __NTP__
+{% for server in esxi_ntp_servers %}
+server {{ server }}
+{% endfor %}
+__NTP__
+chkconfig ntpd on
+/etc/init.d/ntpd restart
+{% endif %}
+
+# --- DNS (para IP fixo, refinar resolv.conf) ---
+{% if esxi_network_type == "static" and (esxi_network_dns | default([]) | length > 0 or esxi_network_search_domains | default([]) | length > 0) %}
+cat > /etc/resolv.conf << __DNS__
+{% for dns in esxi_network_dns | default([]) %}
+nameserver {{ dns }}
+{% endfor %}
+{% for domain in esxi_network_search_domains | default([]) %}
+search {{ domain }}
+{% endfor %}
+__DNS__
+{% endif %}
+{% if esxi_network_type == "static" %}
+esxcli system hostname set --fqdn={{ esxi_network_hostname }}
+{% endif %}
+
+# --- Syslog ---
+{% if esxi_syslog_enabled %}
+{% if esxi_syslog_host %}
+esxcli system syslog config set --loghost='{{ esxi_syslog_host }}'
+{% endif %}
+{% if esxi_syslog_logdir %}
+esxcli system syslog config set --logdir='{{ esxi_syslog_logdir }}'
+{% endif %}
+esxcli system syslog reload
+{% endif %}
+
+# --- SNMP ---
+{% if esxi_snmp_enabled %}
+esxcli system snmp set --communities='{{ esxi_snmp_community }}'
+esxcli system snmp set --enable=true
+{% endif %}
+
+# --- Firewall ---
+{% for svc in esxi_firewall_services %}
+esxcli network firewall ruleset set --ruleset-id={{ svc }} --enabled=true
+{% endfor %}
+esxcli network firewall refresh
+
+# --- Power Policy ---
+{% if esxi_power_policy == "static" %}
+esxcli system settings advanced set -o /Power/CpuPolicy -s "static"
+{% elif esxi_power_policy == "dynamic" %}
+esxcli system settings advanced set -o /Power/CpuPolicy -s "dynamic"
+{% elif esxi_power_policy == "low" %}
+esxcli system settings advanced set -o /Power/CpuPolicy -s "low"
+{% endif %}
+
+# --- Advanced Settings ---
+{% for key, value in esxi_advanced_settings.items() %}
+{% if value is number %}
+esxcli system settings advanced set -o /{{ key | replace(".", "/") }} -i {{ value }}
+{% else %}
+esxcli system settings advanced set -o /{{ key | replace(".", "/") }} -s "{{ value }}"
+{% endif %}
+{% endfor %}
+
+# --- vSwitch MTU ---
+{% if esxi_vswitch_mtu != 1500 %}
+esxcli network vswitch standard set -v {{ esxi_vswitch_name }} -m {{ esxi_vswitch_mtu }}
+{% endif %}
+
+# --- Portgroups adicionais ---
+{% for pg in esxi_portgroups %}
+esxcli network vswitch standard portgroup add -p "{{ pg.name }}" -v {{ pg.vswitch | default(esxi_vswitch_name) }}
+{% if pg.vlan_id is defined %}
+esxcli network vswitch standard portgroup set -p "{{ pg.name }}" --vlan-id {{ pg.vlan_id }}
+{% endif %}
+{% endfor %}
+
+# --- Scratch ---
+{% if esxi_scratch_location %}
+vim-cmd hostsvc/advopt/update ScratchConfig.ConfiguredScratchLocation string "{{ esxi_scratch_location }}"
+{% endif %}
+
+# --- Licença ---
+{% if esxi_license_key %}
+vim-cmd vimsvc/license --set {{ esxi_license_key }}
+{% endif %}
+
+# Firstboot concluído
+echo "Kickstart post-install complete" > /var/log/firstboot-done.log
